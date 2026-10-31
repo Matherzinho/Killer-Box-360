@@ -154,19 +154,48 @@ index 17a153a..85215d2 100644
              rec_fn_t f = rec_lookup(cpu.pc);
              if (f) {
 diff --git a/src/dcs.c b/src/dcs.c
-index 62827d7..f235b1d 100644
+index 62827d7..b12019d 100644
 --- a/src/dcs.c
 +++ b/src/dcs.c
-@@ -114,6 +114,8 @@ static void dm_write(uint16_t addr, uint16_t v)
+@@ -34,8 +34,22 @@ static struct {
+     unsigned n;
+ } queued;
+ 
++#ifdef KI_XBOX
++#define SLICE_RING (sizeof queued.cycles / sizeof *queued.cycles)
++bool sound_async;
++uint64_t sound_busy;
++static volatile uint32_t slice_w, slice_r;
++#endif
++
+ static void catch_up(void)
+ {
++#ifdef KI_XBOX
++    if (sound_async) {
++        while (slice_r != slice_w) __asm__ volatile("or 31,31,31");
++        __asm__ volatile("sync");
++        return;
++    }
++#endif
+     for (unsigned i = 0; i < queued.n; i++)
+         if (!d.held) adsp_run(queued.cycles[i]);
+     queued.n = 0;
+@@ -114,7 +128,13 @@ static void dm_write(uint16_t addr, uint16_t v)
  
  static void sample_out(int16_t s)
  {
+-    output.ring[output.wpos++ % RING] = s;
 +    extern uint64_t ki_audio_hash;
 +    ki_audio_hash = (ki_audio_hash ^ (uint16_t)s) * 0x100000001b3ull;
-     output.ring[output.wpos++ % RING] = s;
++    output.ring[output.wpos % RING] = s;
++#ifdef KI_XBOX
++    __asm__ volatile("lwsync");
++#endif
++    output.wpos++;
      if (output.wpos - output.rpos > RING) output.rpos = output.wpos - RING;
  }
-@@ -132,6 +134,12 @@ static void reboot(void)
+ 
+@@ -132,6 +152,12 @@ static void reboot(void)
  
  static bool load_rom(const char *dir, const char *name, uint32_t word_offset)
  {
@@ -179,7 +208,7 @@ index 62827d7..f235b1d 100644
      char path[4096];
      snprintf(path, sizeof path, "%s/%s", dir, name);
      FILE *f = fopen(path, "rb");
-@@ -139,6 +147,7 @@ static bool load_rom(const char *dir, const char *name, uint32_t word_offset)
+@@ -139,6 +165,7 @@ static bool load_rom(const char *dir, const char *name, uint32_t word_offset)
      uint8_t *buf = malloc(0x80000);
      size_t n = fread(buf, 1, 0x80000, f);
      fclose(f);
@@ -187,6 +216,64 @@ index 62827d7..f235b1d 100644
      for (size_t i = 0; i < n; i++) rom[word_offset + i] = 0xff00 | buf[i];
      free(buf);
      return n == 0x80000;
+@@ -233,6 +260,16 @@ int sound_code_images(adsprec_image_t *out, int max)
+ void sound_run(int cycles)
+ {
+     if (cycles <= 0) return;
++#ifdef KI_XBOX
++    if (sound_async) {
++        const uint32_t w = slice_w;
++        while (w - slice_r >= SLICE_RING) __asm__ volatile("or 31,31,31");
++        queued.cycles[w % SLICE_RING] = (uint16_t)cycles;
++        __asm__ volatile("lwsync");
++        slice_w = w + 1;
++        return;
++    }
++#endif
+     if (cycles > 0xffff || queued.n == sizeof queued.cycles / sizeof *queued.cycles) catch_up();
+     if (cycles > 0xffff) { if (!d.held) adsp_run(cycles); return; }
+     queued.cycles[queued.n++] = (uint16_t)cycles;
+@@ -240,8 +277,40 @@ void sound_run(int cycles)
+ 
+ double sound_rate(void) { catch_up(); return d.rate; }
+ 
++#ifdef KI_XBOX
++double sound_rate_now(void) { return d.rate; }
++
++// Runs the slices as they come, until told to stop.
++void sound_thread_run(volatile bool *stop)
++{
++    for (;;) {
++        const uint32_t r = slice_r;
++        if (r == slice_w) {
++            if (*stop) return;
++            __asm__ volatile("or 31,31,31");
++            continue;
++        }
++        __asm__ volatile("lwsync");
++        const uint64_t t0 = __builtin_ppc_get_timebase();
++        if (!d.held) adsp_run(queued.cycles[r % SLICE_RING]);
++        sound_busy += __builtin_ppc_get_timebase() - t0;
++        __asm__ volatile("lwsync");
++        slice_r = r + 1;
++    }
++}
++#endif
++
+ int sound_fetch(int16_t *out, int max)
+ {
++#ifdef KI_XBOX
++    if (sound_async) {
++        const unsigned w = *(volatile unsigned *)&output.wpos;
++        __asm__ volatile("lwsync");
++        int got = 0;
++        while (got < max && output.rpos != w) out[got++] = output.ring[output.rpos++ % RING];
++        return got;
++    }
++#endif
+     catch_up();
+     int n = 0;
+     while (n < max && output.rpos != output.wpos) out[n++] = output.ring[output.rpos++ % RING];
 diff --git a/src/ide.c b/src/ide.c
 index 80dfabe..19831ab 100644
 --- a/src/ide.c
@@ -301,3 +388,17 @@ index 7f4cef8..792c875 100644
  // Both RAMs live in one array so save states can track them page by page.
  extern uint8_t ram[RAM_SIZE];
  #define ram0 (ram)
+diff --git a/src/sound.h b/src/sound.h
+index 4ba40ef..899fb3a 100644
+--- a/src/sound.h
++++ b/src/sound.h
+@@ -15,3 +15,9 @@ int    sound_fetch(int16_t *out, int max);
+ size_t sound_state(uint8_t *buf, bool load);   // board + DSP, for save states
+ void   sound_power_on(void);
+ int    sound_code_images(adsprec_image_t *out, int max);   // to translate; 0 without the ROMs
++#ifdef KI_XBOX
++extern bool     sound_async;           // the board runs on another thread, in sound_thread_run
++extern uint64_t sound_busy;            // timebase ticks it spent working
++void   sound_thread_run(volatile bool *stop);
++double sound_rate_now(void);           // the rate without waiting for the board
++#endif

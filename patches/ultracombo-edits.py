@@ -181,6 +181,98 @@ sub("src/dcs.c", '''    output.ring[output.wpos++ % RING] = s;
     ki_audio_hash = (ki_audio_hash ^ (uint16_t)s) * 0x100000001b3ull;
     output.ring[output.wpos++ % RING] = s;
 ''')
+# the sound board on a core of its own: the same slices in the same order, and whatever looks at the board waits for it to
+# catch up, so the machine stays what it was, hash included
+sub("src/dcs.c", '''    output.ring[output.wpos++ % RING] = s;
+    if (output.wpos - output.rpos > RING)''', '''    output.ring[output.wpos % RING] = s;
+#ifdef KI_XBOX
+    __asm__ volatile("lwsync");
+#endif
+    output.wpos++;
+    if (output.wpos - output.rpos > RING)''')
+sub("src/dcs.c", '''static void catch_up(void)
+{
+''', '''#ifdef KI_XBOX
+#define SLICE_RING (sizeof queued.cycles / sizeof *queued.cycles)
+bool sound_async;
+uint64_t sound_busy;
+static volatile uint32_t slice_w, slice_r;
+#endif
+
+static void catch_up(void)
+{
+#ifdef KI_XBOX
+    if (sound_async) {
+        while (slice_r != slice_w) __asm__ volatile("or 31,31,31");
+        __asm__ volatile("sync");
+        return;
+    }
+#endif
+''')
+sub("src/dcs.c", '''    if (cycles <= 0) return;
+''', '''    if (cycles <= 0) return;
+#ifdef KI_XBOX
+    if (sound_async) {
+        const uint32_t w = slice_w;
+        while (w - slice_r >= SLICE_RING) __asm__ volatile("or 31,31,31");
+        queued.cycles[w % SLICE_RING] = (uint16_t)cycles;
+        __asm__ volatile("lwsync");
+        slice_w = w + 1;
+        return;
+    }
+#endif
+''')
+sub("src/dcs.c", '''double sound_rate(void) { catch_up(); return d.rate; }
+''', '''double sound_rate(void) { catch_up(); return d.rate; }
+
+#ifdef KI_XBOX
+double sound_rate_now(void) { return d.rate; }
+
+// Runs the slices as they come, until told to stop.
+void sound_thread_run(volatile bool *stop)
+{
+    for (;;) {
+        const uint32_t r = slice_r;
+        if (r == slice_w) {
+            if (*stop) return;
+            __asm__ volatile("or 31,31,31");
+            continue;
+        }
+        __asm__ volatile("lwsync");
+        const uint64_t t0 = __builtin_ppc_get_timebase();
+        if (!d.held) adsp_run(queued.cycles[r % SLICE_RING]);
+        sound_busy += __builtin_ppc_get_timebase() - t0;
+        __asm__ volatile("lwsync");
+        slice_r = r + 1;
+    }
+}
+#endif
+''')
+sub("src/dcs.c", '''int sound_fetch(int16_t *out, int max)
+{
+    catch_up();
+''', '''int sound_fetch(int16_t *out, int max)
+{
+#ifdef KI_XBOX
+    if (sound_async) {
+        const unsigned w = *(volatile unsigned *)&output.wpos;
+        __asm__ volatile("lwsync");
+        int got = 0;
+        while (got < max && output.rpos != w) out[got++] = output.ring[output.rpos++ % RING];
+        return got;
+    }
+#endif
+    catch_up();
+''')
+sub("src/sound.h", '''int    sound_code_images(adsprec_image_t *out, int max);   // to translate; 0 without the ROMs
+''', '''int    sound_code_images(adsprec_image_t *out, int max);   // to translate; 0 without the ROMs
+#ifdef KI_XBOX
+extern bool     sound_async;           // the board runs on another thread, in sound_thread_run
+extern uint64_t sound_busy;            // timebase ticks it spent working
+void   sound_thread_run(volatile bool *stop);
+double sound_rate_now(void);           // the rate without waiting for the board
+#endif
+''')
 # the PC build reports the hash the console's is compared with
 sub("src/main.c", '''            sound_acc %= 10;
             remaining -= slice;

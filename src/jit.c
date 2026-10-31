@@ -50,7 +50,7 @@ static struct {
 	uint8_t *code_pages;                 // a byte per page of RAM
 	uint8_t *vcount;
 	void (*enter)(void *);
-	uint32_t *exit_pc, *exit_nopc, *ind, *link, *t_load, *t_store, *t_op;
+	uint32_t *exit_pc, *exit_nopc, *exit_save, *exit_delay, *ind, *link, *t_load, *t_store, *t_op;
 	bool flush_pending;
 	struct { uint32_t va; uint32_t code; } *other;
 	struct { uint32_t *branch; int kind; int a, b; uint32_t pc, info; uint32_t *back; } stubs[MAX_STUBS];
@@ -180,6 +180,18 @@ static inline void load_all(void)
 	load_imm32(R0 + S12, (uint32_t)(uintptr_t)&rec_deadline);
 	ld(RDL, S12, 0);
 }
+// A load's or store's helper reads no guest register: only the ones C doesn't keep go to memory, and come back after.
+static inline void save_volatile(void)
+{
+	for (int i = 0; i < 19; i++) if (pinned_host[i] < 14) std_(pinned_host[i], RCPU, OFF_R(pinned_guest[i]));
+	std_(RCYC, RCPU, (int)offsetof(cpu_t, cycles));
+}
+static inline void load_volatile(void)
+{
+	for (int i = 0; i < 19; i++) if (pinned_host[i] < 14) ld(pinned_host[i], RCPU, OFF_R(pinned_guest[i]));
+	load_imm32(S12, (uint32_t)(uintptr_t)&rec_deadline);
+	ld(RDL, S12, 0);
+}
 static inline void call(void *fn)
 {
 #ifdef KI_TEST
@@ -204,15 +216,15 @@ static void hot_note(uint32_t pc, char kind)
 }
 void jit_hot_report(void)
 {
-	for (int t = 0; t < 40; t++) {
+	for (int t = 0; t < 70; t++) {
 		int best = -1;
 		for (int i = 0; i < 4096; i++) if (hot[i].n && (best < 0 || hot[i].n > hot[best].n)) best = i;
 		if (best < 0) return;
 		char dis[96];
 		uint32_t op = guest_word(hot[best].pc);
 		printf("hot %c %08x x%llu  %s\n", hot[best].kind, (unsigned)hot[best].pc, (unsigned long long)hot[best].n, cpu_disasm(hot[best].pc, op, dis));
-		if (t < 6)
-			for (int k = -2; k <= 3; k++) {
+		if (t < 6 || (hot[best].kind == 'I' && op >> 26 != 0x11 && op >> 26 != 0x31 && op >> 26 != 0x39))
+			for (int k = -4; k <= 6; k++) {
 				const uint32_t a = hot[best].pc + (uint32_t)(4 * k);
 				printf("     %08x %s\n", (unsigned)a, cpu_disasm(a, guest_word(a), dis));
 			}
@@ -373,6 +385,20 @@ static void emit_fixed(void)
 	addi(RSP, RSP, FRAME);
 	blr();
 
+	// a lean thunk's exception: the registers C kept, then out
+	g.exit_save = g.p;
+	for (int i = 0; i < 19; i++) if (pinned_host[i] >= 14) std_(pinned_host[i], RCPU, OFF_R(pinned_guest[i]));
+	b_to(g.exit_nopc, 0);
+
+	// a branch taken in a taken branch's delay slot, as the interpreter has it: r3 the next instruction, r4 the one after
+	g.exit_delay = g.p;
+	stw(S3, RCPU, (int)offsetof(cpu_t, pc));
+	stw(S4, RCPU, (int)offsetof(cpu_t, npc));
+	li(S3, 1);
+	D(38, S3, RCPU, (int)offsetof(cpu_t, next_delay));
+	save_all();
+	b_to(g.exit_nopc, 0);
+
 	// an indirect jump's target in r3
 	g.ind = g.p;
 	rlwinm(S4, S3, 0, 0, 8);
@@ -380,7 +406,7 @@ static void emit_fixed(void)
 	cmpw(0, S4, S12);
 	b_to(g.p + 2, 0);                        // placeholder removed below
 	g.p--;
-	bc_rel(BO_F, CR_EQ, 8);
+	bc_rel(BO_T, CR_EQ, 8);
 	b_to(g.p + 1, 0);
 	g.p[-1] = 18u << 26 | (((uint32_t)((char *)g.exit_pc - (char *)(g.p - 1))) & 0x3fffffc);
 	rlwinm(S4, S3, 0, 9, 29);
@@ -405,14 +431,14 @@ static void emit_fixed(void)
 	} else b_to(g.ind, 0);
 
 	// the helpers' thunks: called with bl from the stubs
-#define THUNK_HEAD() do { mflr(R0); stw(R0, RSP, SAVE_LR); save_all(); } while (0)
+#define THUNK_HEAD() do { mflr(R0); stw(R0, RSP, SAVE_LR); save_volatile(); } while (0)
 #define THUNK_TAIL() do {                                         \
 		load_imm32(S12, (uint32_t)(uintptr_t)&cpu_exc);                      \
 		lbz(S12, S12, 0);                                         \
 		cmpwi(0, S12, 0);                                         \
 		bc_rel(BO_T, CR_EQ, 8);                                   \
-		b_to(g.exit_nopc, 0);                                     \
-		load_all();                                               \
+		b_to(g.exit_save, 0);                                     \
+		load_volatile();                                          \
 		lwz(R0, RSP, SAVE_LR);                                    \
 		mtlr(R0);                                                 \
 		blr();                                                    \
@@ -439,7 +465,9 @@ static void emit_fixed(void)
 
 	// r3 op, r4 guest pc, r11 delay
 	g.t_op = g.p;
-	THUNK_HEAD();
+	mflr(R0);
+	stw(R0, RSP, SAVE_LR);
+	save_all();
 	clrldi32(5, S11);
 	clrldi32(4, S4);
 	clrldi32(3, S3);
@@ -457,7 +485,7 @@ static void emit_fixed(void)
 }
 
 // ---- stubs (out of the way, after the block) ----
-enum { ST_LOAD, ST_STORE, ST_EXIT };
+enum { ST_LOAD, ST_STORE, ST_EXIT, ST_DELAY, ST_OP };
 enum { L_S8, L_U8, L_S16, L_U16, L_S32, L_U32, L_U64 };
 
 static void add_stub(uint32_t *branch, int kind, int a, int b, uint32_t pc, uint32_t info, uint32_t *back)
@@ -475,6 +503,18 @@ static void emit_stubs(void)
 		case ST_EXIT:
 			load_imm32(S3, s->pc);
 			b_to(g.exit_pc, 0);
+			break;
+		case ST_OP:                              // what the fast way doesn't cover: the interpreter's, for this one
+			load_imm32(S3, s->info);
+			load_imm32(S4, s->pc);
+			li(S11, s->a);
+			b_to(g.t_op, 1);
+			b_to(s->back, 0);
+			break;
+		case ST_DELAY:
+			load_imm32(S3, s->pc);
+			load_imm32(S4, s->info);
+			b_to(g.exit_delay, 0);
 			break;
 		case ST_LOAD:
 			load_imm32(S3, s->pc);
@@ -572,6 +612,36 @@ static void gen_store(int size, int rt, int rs, int imm, uint32_t pc, bool dl)
 		break;
 	}
 	add_stub(slow, ST_STORE, v, 0, pc, (uint32_t)size | (dl ? 0x100 : 0), g.p);
+}
+
+// ldl and ldr without their other half: the aligned doubleword, shifted and merged, as the interpreter does.
+static void gen_ldlr(uint32_t op, int rt, int rs, int imm, uint32_t pc, bool dl)
+{
+	ea_of(rs, imm);
+	uint32_t *slow = page_lookup(RRD);
+	rlwinm(S12, S12, 0, 0, 28);
+	li(R0, 4);
+	lwbrx(S4, S12, R0);
+	lwbrx(S12, 0, S12);
+	sldi(S4, S4, 32);
+	or_(S4, S4, S12);
+	int old = src(rt, S3);
+	rlwinm(S11, S11, 3, 26, 28);             // eight times the address's low 3 bits
+	li(S12, -1);
+	if (op >> 26 == 0x1a) {                  // LDL
+		li(R0, 56);
+		subf(S11, S11, R0);
+		X(S4, S4, S11, 27);                  // sld
+		X(S12, S12, S11, 27);
+	} else {                                 // LDR
+		X(S4, S4, S11, 539);                 // srd
+		X(S12, S12, S11, 539);
+	}
+	X(old, S12, S12, 60);                    // andc: what stays of the register
+	int d = dst(rt);
+	or_(d, S12, S4);
+	if (rt && pin[rt] < 0) std_(d, RCPU, OFF_R(rt));
+	add_stub(slow, ST_OP, dl ? 1 : 0, 0, pc, op, g.p);
 }
 
 // ---- everything else the interpreter does, one instruction at a time ----
@@ -683,6 +753,41 @@ static void gen_op(uint32_t op, uint32_t pc, bool dl)
 			extsw(S3, R0); std_(S3, RCPU, OFF_LO);
 			srdi(S3, R0, 32); extsw(S3, S3); std_(S3, RCPU, OFF_HI);
 			return;
+		case 0x1a: case 0x1b: { // DIV, DIVU: on 64 bits, where INT32_MIN / -1 can't overflow; by zero, the interpreter's
+			a = src(rs, S3); b = src(rt, S4);
+			if (f == 0x1a) { extsw(S3, a); extsw(S4, b); }
+			else { clrldi32(S3, a); clrldi32(S4, b); }
+			cmpdi(0, S4, 0);
+			uint32_t *slow = bc_later(BO_T, CR_EQ);
+			X(R0, S3, S4, 489);                  // divd
+			mulld(S11, R0, S4);
+			subf(S11, S11, S3);
+			extsw(S3, R0); std_(S3, RCPU, OFF_LO);
+			extsw(S11, S11); std_(S11, RCPU, OFF_HI);
+			add_stub(slow, ST_OP, dl ? 1 : 0, 0, pc, op, g.p);
+			return;
+		}
+		case 0x1c: case 0x1d: // DMULT, DMULTU
+			a = src(rs, S3); b = src(rt, S4);
+			mulld(R0, a, b);
+			X(S11, a, b, f == 0x1c ? 73 : 9);    // mulhd, mulhdu
+			std_(R0, RCPU, OFF_LO);
+			std_(S11, RCPU, OFF_HI);
+			return;
+		case 0x1e: case 0x1f: { // DDIV, DDIVU; by zero and by -1, the interpreter's
+			a = src(rs, S3); b = src(rt, S4);
+			cmpdi(0, b, 0);
+			uint32_t *slow = bc_later(BO_T, CR_EQ), *slow2 = NULL;
+			if (f == 0x1e) { cmpdi(0, b, -1); slow2 = bc_later(BO_T, CR_EQ); }
+			X(R0, a, b, f == 0x1e ? 489 : 457);  // divd, divdu
+			mulld(S11, R0, b);
+			subf(S11, S11, a);
+			std_(R0, RCPU, OFF_LO);
+			std_(S11, RCPU, OFF_HI);
+			add_stub(slow, ST_OP, dl ? 1 : 0, 0, pc, op, g.p);
+			if (slow2) add_stub(slow2, ST_OP, dl ? 1 : 0, 0, pc, op, g.p);
+			return;
+		}
 		// ADD and SUB as ADDU and SUBU: a game's code doesn't rely on overflow traps (the verifier would say).
 		case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
 		case 0x2d: case 0x2f: {
@@ -732,6 +837,7 @@ static void gen_op(uint32_t op, uint32_t pc, bool dl)
 	case 0x0e: if (rt) { a = src(rs, S3); d = dst(rt); xori(d, a, uimm); wb(rt, d); } return;
 	case 0x0f: if (rt) { d = dst(rt); lis(d, imm); wb(rt, d); } return;
 	case 0x19: if (rt) { d = dst(rt); if (rs == 0) li(d, imm); else { a = src(rs, S3); addi(d, a, imm); } wb(rt, d); } return;
+	case 0x1a: case 0x1b: gen_ldlr(op, rt, rs, imm, pc, dl); return;
 	case 0x20: gen_load(L_S8, 1, rt, rs, imm, pc, dl); return;
 	case 0x21: gen_load(L_S16, 2, rt, rs, imm, pc, dl); return;
 	case 0x23: gen_load(L_S32, 4, rt, rs, imm, pc, dl); return;
@@ -759,7 +865,7 @@ static void gen_op(uint32_t op, uint32_t pc, bool dl)
 				wb(rt, d);
 				return;
 			}
-			if (cp == CP0_STATUS || cp == CP0_EPC || cp == CP0_COMPARE || cp == CP0_BADVADDR) {
+			if (cp == CP0_STATUS || cp == CP0_EPC || cp == CP0_COMPARE || cp == CP0_BADVADDR || (cp == CP0_CAUSE && guest_word(pc + 4))) {
 				d = dst(rt);
 				ld(S3, RCPU, (int)offsetof(cpu_t, cp0) + 8 * cp);
 				extsw(d, S3);
@@ -812,6 +918,55 @@ static bool pair_gap_ok(uint32_t op, uint32_t mid)
 	return w >= 0 && (unsigned)w != rs;
 }
 
+enum { K_NONE, K_COND, K_COND_L, K_J, K_JAL, K_JR, K_ERET };
+
+static bool halves_match(uint32_t op, uint32_t next)
+{
+	unsigned o = op >> 26, n = next >> 26;
+	if (((next >> 21) & 31) != ((op >> 21) & 31) || ((next >> 16) & 31) != ((op >> 16) & 31)) return false;
+	int i1 = (int16_t)op, i2 = (int16_t)next, width, hi_i, lo_i;
+	if ((o == 0x1a && n == 0x1b) || (o == 0x1b && n == 0x1a)) { width = 8; hi_i = o == 0x1a ? i1 : i2; lo_i = o == 0x1a ? i2 : i1; }
+	else if ((o == 0x22 && n == 0x26) || (o == 0x26 && n == 0x22)) { width = 4; hi_i = o == 0x22 ? i1 : i2; lo_i = o == 0x22 ? i2 : i1; }
+	else return false;
+	return hi_i == lo_i + width - 1;
+}
+
+// A screen copy: "ldr a0,0(t8); ldr a1,8(t8) ... ldl a0,7(t8); ldl a1,15(t8)", other loads between a load's halves. The whole
+// load can go where its first half is if what lies between doesn't touch its registers. A fault in there comes back to run
+// the second half on its own, over the same bytes. Which instruction is the other half, body meaning the delay slot; -1, none.
+static int find_half(int i, int body, uint32_t pc, int kind, uint32_t br, uint32_t slot)
+{
+	uint32_t op = guest_word(pc + 4u * (uint32_t)i);
+	unsigned o = op >> 26, rs = (op >> 21) & 31, rt = (op >> 16) & 31;
+	if (!(o == 0x1a || o == 0x1b || o == 0x22 || o == 0x26) || rs == rt || !rt) return -1;
+	for (int j = i + 1; j <= body; j++) {
+		if (j == body) {
+			if (!slot || !halves_match(op, slot)) return -1;
+			const unsigned bo = br >> 26, b_rs = (br >> 21) & 31, b_rt = (br >> 16) & 31;
+			if (kind == K_COND) return b_rs == rt || ((bo == 4 || bo == 5) && b_rt == rt) ? -1 : j;
+			if (kind == K_J) return j;
+			if (kind == K_JAL) return rt == 31 ? -1 : j;
+			if (kind == K_JR) return b_rs == rt || ((br & 63) == 9 && ((br >> 11) & 31) == rt) ? -1 : j;
+			return -1;
+		}
+		uint32_t mid = guest_word(pc + 4u * (uint32_t)j);
+		if (halves_match(op, mid)) return j;
+		const unsigned mo = mid >> 26;
+		const bool load = mo == 0x20 || mo == 0x21 || mo == 0x23 || mo == 0x24 || mo == 0x25 || mo == 0x27 || mo == 0x37 ||
+			mo == 0x1a || mo == 0x1b || mo == 0x22 || mo == 0x26;
+		bool alu = mo >= 0x08 && mo <= 0x0f;
+		if (mo == 0) {
+			const unsigned f = mid & 63;
+			alu = !((f >= 0x08 && f <= 0x0f) || (f >= 0x10 && f <= 0x1f) || (f >= 0x30 && f <= 0x37));
+		}
+		if (!load && !alu) return -1;
+		if (((mid >> 21) & 31) == rt || ((mid >> 16) & 31) == rt || (mo == 0 && ((mid >> 11) & 31) == rt)) return -1;
+		const int w = writes(mid);
+		if (w < 0 || (unsigned)w == rs) return -1;
+	}
+	return -1;
+}
+
 // ---- blocks ----
 static uint32_t *known_code(uint32_t t)
 {
@@ -851,7 +1006,6 @@ static int kind_of(uint32_t op)
 	if (o == 0x10 && ((op >> 21) & 31) >= 0x10 && (op & 63) == 0x18) return ERET;
 	return NONE;
 }
-enum { K_NONE, K_COND, K_COND_L, K_J, K_JAL, K_JR, K_ERET };
 
 // cr2 := the branch's condition; returns the BO/BI that branches when it's true.
 static void gen_cond(uint32_t op, int *bo, int *bi)
@@ -884,6 +1038,7 @@ static void gen_cond(uint32_t op, int *bo, int *bi)
 	}
 }
 
+static bool links(uint32_t op) { return op >> 26 == 1 && ((op >> 16) & 31) >= 0x10; }
 static inline int invert(int bo) { return bo == BO_T ? BO_F : BO_T; }
 
 static void note_code(uint32_t pc)
@@ -943,6 +1098,7 @@ static void *compile(uint32_t pc)
 
 	// How far it goes: to a branch and its delay slot, or MAX_OPS.
 	int n = 0, kind = K_NONE;
+	bool twin = false;
 	while (n < MAX_OPS) {
 		uint32_t op = guest_word(pc + 4u * (uint32_t)n);
 		kind = kind_of(op);
@@ -954,7 +1110,9 @@ static void *compile(uint32_t pc)
 	uint32_t slot = 0;
 	if (kind && kind != K_ERET) {
 		slot = guest_word(br_pc + 4);
-		if (kind_of(slot)) {                 // a branch in a delay slot: the interpreter's
+		// A sprite decoder's "bne a1,zero,X; beq a1,zero,X; add": conditional in conditional, handled below. Else the interpreter's.
+		if (kind == K_COND && kind_of(slot) == K_COND && !links(br) && !links(slot)) twin = true;
+		else if (kind_of(slot)) {
 			if (n == 1) return NULL;
 			n--;                             // stop just before it
 			kind = K_NONE;
@@ -965,9 +1123,17 @@ static void *compile(uint32_t pc)
 	addi(RCYC, RCYC, count);
 
 	int body = kind == K_NONE ? n : n - 1;
+	bool done[MAX_OPS] = { false };
 	for (int i = 0; i < body; i++) {
 		uint32_t at = pc + 4u * (uint32_t)i, op = guest_word(at);
 		note_code(at);
+		if (done[i]) continue;
+		const int half = find_half(i, body, pc, kind, br, slot);
+		if (half >= 0 && gen_pair(op, half < body ? guest_word(pc + 4u * (uint32_t)half) : slot, at)) {
+			if (half < body) done[half] = true;
+			else slot = 0;
+			continue;
+		}
 		if (i + 1 < body && gen_pair(op, guest_word(at + 4), at)) {
 			note_code(at + 4);
 			i++;
@@ -1031,7 +1197,17 @@ static void *compile(uint32_t pc)
 			gen_cond(br, &bo, &bi);
 			if (o == 1 && ((br >> 16) & 31) >= 0x10) { int d = dst(31); load_imm32(d, br_pc + 8); wb(31, d); }
 			uint32_t *not_taken;
-			if (kind == K_COND) {
+			if (twin) {
+				not_taken = bc_later(invert(bo), bi);
+				// Taken: the second runs in its slot. Taken too, it counts from the first's target, as the interpreter's does.
+				int bo2, bi2;
+				gen_cond(slot, &bo2, &bi2);
+				add_stub(bc_later(bo2, bi2), ST_DELAY, 0, 0, tgt_b, tgt_b + (uint32_t)((int32_t)(int16_t)slot * 4), NULL);
+				exit_static(tgt_b);
+				bc_bind(not_taken, g.p);
+				addi(RCYC, RCYC, -1);            // not taken: the second is a branch of its own, in its own block
+				exit_static(br_pc + 4);
+			} else if (kind == K_COND) {
 				gen_op(slot, br_pc + 4, true);
 				not_taken = bc_later(invert(bo), bi);
 				exit_static(tgt_b);
@@ -1096,6 +1272,7 @@ void *jit_lookup(uint32_t pc)
 void jit_enter(void *code)
 {
 	jit_stats.enters++;
+	HOT(cpu.pc, 'E');
 	g.enter(code);
 }
 
@@ -1170,6 +1347,18 @@ void jit_log_store(uint32_t pa, const uint8_t *host, unsigned size)
 
 extern void cpu_interp_replay(uint64_t until);
 
+#ifdef KI_TEST
+// div divu dmult dmultu ddiv ddivu ldl ldr lwl-or-lwr mfc0-of-cause branch-in-a-delay-slot
+static uint64_t verified_kind[11];
+void jit_verified_report(void)
+{
+	printf("verified by kind: div %llu divu %llu dmult %llu dmultu %llu ddiv %llu ddivu %llu ldl %llu ldr %llu lwl/lwr %llu mfc0 cause %llu branch in slot %llu\n",
+		(unsigned long long)verified_kind[0], (unsigned long long)verified_kind[1], (unsigned long long)verified_kind[2], (unsigned long long)verified_kind[3],
+		(unsigned long long)verified_kind[4], (unsigned long long)verified_kind[5], (unsigned long long)verified_kind[6], (unsigned long long)verified_kind[7],
+		(unsigned long long)verified_kind[8], (unsigned long long)verified_kind[9], (unsigned long long)verified_kind[10]);
+}
+#endif
+
 void jit_verify_run(void *code)
 {
 	uint32_t pc0 = cpu.pc;
@@ -1242,6 +1431,23 @@ void jit_verify_run(void *code)
 	}
 	(void)idle_j;
 	jit_stats.verified++;
+#ifdef KI_TEST
+	// What the comparisons covered, by kinds of instruction: a block's, up to its branch and delay slot.
+	for (uint32_t k = 0; k < MAX_OPS; k++) {
+		const uint32_t word = guest_word(pc0 + 4 * k);
+		const unsigned o = word >> 26, f = word & 63;
+		if (o == 0 && f >= 0x1a && f <= 0x1f) verified_kind[f - 0x1a]++;
+		if (o == 0x1a || o == 0x1b) verified_kind[6 + (o - 0x1a)]++;
+		if (o == 0x22 || o == 0x26) verified_kind[8]++;
+		if (o == 0x10 && ((word >> 21) & 31) == 0 && ((word >> 11) & 31) == CP0_CAUSE) verified_kind[9]++;
+		if (kind_of(word)) {
+			const uint32_t next = guest_word(pc0 + 4 * k + 4);
+			if (kind_of(next)) verified_kind[10]++;
+			if ((next >> 26) == 0x1a || (next >> 26) == 0x1b) verified_kind[6 + ((next >> 26) - 0x1a)]++;
+			break;
+		}
+	}
+#endif
 	if (bad) {
 		jit_stats.mismatches++;
 		if (jit_stats.mismatches <= 60) {

@@ -249,7 +249,7 @@ static uint32_t audio_thread(void *unused)
 	(void)unused;
 	double pos = 0.0;
 	float last = 0.0f, next = 0.0f;
-	const uint32_t target = 2048;
+	const uint32_t target = 1536;
 	for (;;) {
 		float *frame;
 		NTSTATUS st = xsdk_audio_next_frame(1000, &frame);
@@ -285,7 +285,7 @@ static uint32_t audio_thread(void *unused)
 static void feed_audio(void)
 {
 	static int16_t tmp[8192];
-	audio_rate = (float)sound_rate();
+	audio_rate = (float)sound_rate_now();
 	int n = sound_fetch(tmp, 8192);
 	for (int i = 0; i < n; i++) {
 		if (audio_w - audio_r >= AUDIO_RING) break;
@@ -296,13 +296,16 @@ static void feed_audio(void)
 }
 
 // ---- the picture ----
-static XsdkTexture screen_tex[2];
+enum { SCREEN_TEXTURES = 3 };
+static XsdkTexture screen_tex[SCREEN_TEXTURES];
 static XsdkSamplerState sampler_near, sampler_soft;
-static XsdkShader vs, ps;
+static XsdkShader vs, ps, ps_cubic;
 static volatile uint32_t *quad;
 static uint32_t present_w, present_h;
-static bool have_screen, smooth;
-static uint16_t *staging;
+static bool have_screen, wide;
+// The picture's filter, LB + Back: whole pixels, bilinear, Catmull-Rom.
+enum { FILTER_NEAREST, FILTER_SOFT, FILTER_CUBIC, FILTERS };
+static int filter;
 static XsdkTexture offscreen;
 static bool have_offscreen;
 enum { QUAD_FLOATS = 4, QUAD_VERTS = 4 };
@@ -329,10 +332,11 @@ static bool video_open(void)
 	}
 	st = xsdk_shader_load(&vs, blit_vert.container, blit_vert.container_bytes);
 	if (NT_SUCCESS(st)) st = xsdk_shader_load(&ps, blit_frag.container, blit_frag.container_bytes);
+	if (NT_SUCCESS(st)) st = xsdk_shader_load(&ps_cubic, blit_cubic_frag.container, blit_cubic_frag.container_bytes);
 	if (NT_SUCCESS(st))
 		st = xsdk_shader_set_vertex_layout(&vs, quad_layout, 2, (const uint32_t[]){ QUAD_FLOATS * 4 });
 	if (!NT_SUCCESS(st)) { xsdk_log_write("ki360: shaders failed: 0x%08X", (unsigned)st); return false; }
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < SCREEN_TEXTURES; i++) {
 		st = xsdk_texture_create(&screen_tex[i], XSDK_FORMAT_A1R5G5B5, 320, 240, 1, false);
 		if (!NT_SUCCESS(st)) { xsdk_log_write("ki360: texture failed: 0x%08X", (unsigned)st); return false; }
 		// The game's words have blue at the top: blue and red swapped, alpha always 1.
@@ -344,28 +348,40 @@ static bool video_open(void)
 	xsdk_texture_sampler_state(&sampler_near, &s);
 	s.mag_filter = s.min_filter = XSDK_FILTER_LINEAR;
 	xsdk_texture_sampler_state(&sampler_soft, &s);
-	quad = xsdk_gpu_alloc(QUAD_FLOATS * QUAD_VERTS * 4);
+	quad = xsdk_gpu_alloc(2 * QUAD_FLOATS * QUAD_VERTS * 4);
 	if (!quad) return false;
 	// 320x240 three times over is 960x720: whole pixels, centred, black at the sides.
 	const float x = 960.0f / (float)present_w;
-	const float verts[QUAD_VERTS][QUAD_FLOATS] = {
+	// The second: the whole screen, stretched to 16:9.
+	const float verts[2 * QUAD_VERTS][QUAD_FLOATS] = {
 		{ -x, 1.0f, 0.0f, 0.0f }, { x, 1.0f, 1.0f, 0.0f }, { -x, -1.0f, 0.0f, 1.0f }, { x, -1.0f, 1.0f, 1.0f },
+		{ -1.0f, 1.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f, 0.0f }, { -1.0f, -1.0f, 0.0f, 1.0f }, { 1.0f, -1.0f, 1.0f, 1.0f },
 	};
-	uint32_t words[QUAD_FLOATS * QUAD_VERTS];
+	uint32_t words[2 * QUAD_FLOATS * QUAD_VERTS];
 	memcpy(words, verts, sizeof verts);
-	for (int i = 0; i < QUAD_FLOATS * QUAD_VERTS; i++) quad[i] = words[i];
-	xsdk_gpu_invalidate(xsdk_gpu_address(quad), QUAD_FLOATS * QUAD_VERTS * 4);
+	for (int i = 0; i < 2 * QUAD_FLOATS * QUAD_VERTS; i++) quad[i] = words[i];
+	xsdk_gpu_invalidate(xsdk_gpu_address(quad), 2 * QUAD_FLOATS * QUAD_VERTS * 4);
 	st = xsdk_text_open();
 	if (!NT_SUCCESS(st)) xsdk_log_write("ki360: text failed: 0x%08X", (unsigned)st);
 	have_screen = true;
 	return display;
 }
 
-static void convert_frame(void)
+// BGR555 words in the guest's byte order, in RAM, straight into the texture in the CPU's order, two at a time: write-combined
+// memory takes 32-bit stores far faster than a copy.
+static void convert_frame(XsdkTexture *tex)
 {
-	// BGR555 words in the guest's byte order, in RAM, to the CPU's order, as the texture takes them.
-	const uint16_t *src = video_base();
-	for (int i = 0; i < 320 * 240; i++) staging[i] = le16(src[i]);
+	const uint32_t *src = (const uint32_t *)video_base();
+	for (int y = 0; y < 240; y++) {
+		volatile uint32_t *dst = tex->texels + (uint32_t)y * tex->pitch / 2;
+		for (int x = 0; x < 160; x++) {
+			if (!(x & 7)) __builtin_prefetch(src + x + 32);
+			const uint32_t w = src[x];
+			dst[x] = (w & 0x00ff00ffu) << 8 | (w >> 8 & 0x00ff00ffu);
+		}
+		src += 160;
+	}
+	__asm__ volatile("sync");
 }
 
 static void draw_text_frame(const char *text, uint32_t argb, int x, int y, uint32_t scale)
@@ -381,18 +397,20 @@ static void show_frame(uint32_t frame, const char *osd, uint64_t *upload_ticks)
 		if (!NT_SUCCESS(st)) { xsdk_log_write("ki360: present failed: 0x%08X", (unsigned)st); return; }
 	}
 	const uint64_t t0 = ticks();
-	convert_frame();
-	XsdkTexture *tex = &screen_tex[frame & 1];
-	xsdk_gpu_wait(xsdk_gpu_fence(), 100);
-	xsdk_texture_upload(tex, 0, staging, 320 * 2);
+	XsdkTexture *tex = &screen_tex[frame % SCREEN_TEXTURES];
+	// One draw a frame reads the last one's: this texture is two frames old, so no wait, whose sleep cost 2 ms a frame on the
+	// console. Xenia has no present to pace it.
+	if (have_offscreen) xsdk_gpu_wait(xsdk_gpu_fence(), 100);
+	convert_frame(tex);
 	xsdk_gpu_invalidate(tex->address, tex->size_bytes);
 	*upload_ticks += ticks() - t0;
 	xsdk_gpu_set_target(present_w, present_h);
-	xsdk_gpu_set_shaders(&vs, &ps);
+	xsdk_gpu_set_shaders(&vs, filter == FILTER_CUBIC ? &ps_cubic : &ps);
 	xsdk_built_shader_set_literals(&blit_vert);
-	xsdk_built_shader_set_literals(&blit_frag);
-	xsdk_gpu_set_vertices(0, xsdk_gpu_address(quad), QUAD_FLOATS * QUAD_VERTS * 4);
-	xsdk_gpu_set_texture(BLIT_FRAG_SAMPLER_0_0, tex, smooth ? &sampler_soft : &sampler_near);
+	xsdk_built_shader_set_literals(filter == FILTER_CUBIC ? &blit_cubic_frag : &blit_frag);
+	xsdk_gpu_set_vertices(0, xsdk_gpu_address(quad) + (wide ? QUAD_FLOATS * QUAD_VERTS * 4 : 0), QUAD_FLOATS * QUAD_VERTS * 4);
+	xsdk_gpu_set_texture(filter == FILTER_CUBIC ? BLIT_CUBIC_FRAG_SAMPLER_0_0 : BLIT_FRAG_SAMPLER_0_0, tex,
+		filter == FILTER_NEAREST ? &sampler_near : &sampler_soft);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTS);
 	if (osd && *osd) draw_text_frame(osd, 0xffffff00, 170, 40, 1);
 	xsdk_gpu_resolve(address, present_w, present_h, 0xff000000);
@@ -510,11 +528,19 @@ static const game_t *choose_game(bool have[2])
 
 static uint8_t rom_buf[ROM_SIZE];
 
+// The sound board on a core of its own.
+static volatile bool dsp_stop;
+static uint32_t dsp_thread(void *unused)
+{
+	(void)unused;
+	sound_thread_run(&dsp_stop);
+	return 0;
+}
+
 int main(void)
 {
 	xsdk_log_write("ki360: Killer Instinct no Xbox 360. Port feito por Matherzin, baseado no UltraCombo (MIT)");
 	xsdk_thread_move(2);
-	staging = malloc(320 * 240 * 2);
 	bool screen = video_open();
 
 	// What's there?
@@ -578,11 +604,19 @@ int main(void)
 	const int stop_at = flag_file("ki_stop.txt", 0);
 	const int ram_at = flag_file("ki_ramat.txt", 0);
 
+	filter = flag_file("ki_filter.txt", FILTER_NEAREST) % FILTERS;
+	wide = flag_file("ki_wide.txt", 0) != 0;
+	HANDLE dsp_h = 0;
+	if (flag_file("ki_dspsync.txt", 0) == 0) {
+		sound_async = true;
+		if (!NT_SUCCESS(xsdk_thread_create_on(&dsp_h, 0, dsp_thread, NULL, 4))) sound_async = false;
+	}
+	xsdk_log_write("ki360: sound board %s", sound_async ? "on its own core" : "on the game's thread");
 	HANDLE audio_h = 0;
 	if (NT_SUCCESS(xsdk_audio_open(0))) xsdk_thread_create_on(&audio_h, 0, audio_thread, NULL, 5);
 
 	uint32_t frame = 0;
-	uint64_t run_t = 0, upload_t = 0, audio_t = 0, last_report = ticks(), flush_t = 0;
+	uint64_t run_t = 0, upload_t = 0, audio_t = 0, last_report = ticks(), flush_t = 0, show_t = 0, dsp_last = 0;
 	uint32_t credit_frames = 480, exit_hold = 0, last_b = 0;
 	jit_stats_t last = jit_stats;
 	for (;;) {
@@ -597,8 +631,12 @@ int main(void)
 				hw.p1 = 0xffffffffu;
 				if (++exit_hold > 60) break;
 			} else exit_hold = 0;
-			// Left shoulder + Back swaps nearest and smooth; a press, not a hold.
-			if ((b0 & INPUT_GAMEPAD_LEFT_SHOULDER) && (b0 & INPUT_GAMEPAD_BACK) && !(last_b & INPUT_GAMEPAD_BACK)) smooth = !smooth;
+			// Left shoulder + Back goes through the filters, + Start through 4:3 and 16:9; a press, not a hold, unseen by the game.
+			if (b0 & INPUT_GAMEPAD_LEFT_SHOULDER) {
+				if ((b0 & INPUT_GAMEPAD_BACK) && !(last_b & INPUT_GAMEPAD_BACK)) filter = (filter + 1) % FILTERS;
+				if ((b0 & INPUT_GAMEPAD_START) && !(last_b & INPUT_GAMEPAD_START)) wide = !wide;
+				hw.p1 |= IN_COIN | IN_START;
+			}
 			last_b = b0;
 		}
 		const uint64_t t0 = ticks();
@@ -607,7 +645,9 @@ int main(void)
 		const uint64_t t1 = ticks();
 		feed_audio();
 		audio_t += ticks() - t1;
+		const uint64_t t2 = ticks();
 		if (have_screen) show_frame(frame, credit_frames ? "Port feito por Matherzin, baseado no UltraCombo" : NULL, &upload_t);
+		show_t += ticks() - t2;
 		if (credit_frames) credit_frames--;
 		if (dump_every && frame % (uint32_t)dump_every == 0) {
 			dump_frame((int)frame);
@@ -628,9 +668,12 @@ int main(void)
 			XsdkPresentStats ps_st;
 			memset(&ps_st, 0, sizeof ps_st);
 			if (screen) xsdk_present_stats(&ps_st);
-			xsdk_log_write("ki360: frame %u: %.1f fps, emulation %.2f ms, sound %.2f ms, picture %.2f ms a frame, missed %u, audio underruns %u",
+			xsdk_log_write("ki360: frame %u: %.1f fps, emulation %.2f ms, sound %.2f ms, picture %.2f ms, drawing and waiting for the screen %.2f ms a frame, sound board's core %.2f ms a frame, missed %u, audio underruns %u",
 				(unsigned)frame, 600000.0 / wall_ms, (double)run_t / TICKS_MS / 600, (double)audio_t / TICKS_MS / 600,
-				(double)upload_t / TICKS_MS / 600, (unsigned)ps_st.missed, (unsigned)audio_underruns);
+				(double)upload_t / TICKS_MS / 600, (double)(show_t - upload_t) / TICKS_MS / 600, (double)(sound_busy - dsp_last) / TICKS_MS / 600,
+				(unsigned)ps_st.missed, (unsigned)audio_underruns);
+			dsp_last = sound_busy;
+			show_t = 0;
 			xsdk_log_write("ki360: jit blocks %llu, %llu KB, flushes %llu, enters %llu, slow loads %llu, slow stores %llu, interpreted ops %llu (%.0f, %.0f, %.0f a frame)",
 				(unsigned long long)jit_stats.blocks, (unsigned long long)(jit_stats.code_bytes >> 10), (unsigned long long)jit_stats.flushes,
 				(unsigned long long)jit_stats.enters, (unsigned long long)jit_stats.slow_loads, (unsigned long long)jit_stats.slow_stores,
@@ -656,6 +699,7 @@ int main(void)
 	(void)flush_t;
 	if (!nosave) ide_flush();
 	audio_stop = true;
+	dsp_stop = true;
 	xsdk_log_write("ki360: leaving at frame %u", (unsigned)frame);
 	return 0;
 }

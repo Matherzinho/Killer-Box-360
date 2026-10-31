@@ -3,7 +3,32 @@
 Killer Instinct and Killer Instinct 2 for the Xbox 360, from the player's files, on UltraCombo's machine (commit in
 `patches/base-commit.txt`) with `src/jit.c`, a MIPS III to PowerPC translator that runs on the console, in xsdk's `.jit` pool.
 
-## Test 1 (2026-10-31): never run on the console
+## Test 2 (2026-10-31): the console's log from test 1, answered; never run on the console
+
+Test 1 ran on the console: picture right, 33 to 53 fps in most scenes, 60 only in the quietest. The log's `enters` went with the
+time: 45,800 a frame at 25 ms of emulation, 2,500 at 5 ms. `tests/` reproduced the console's count exactly (22,862,804 enters at
+frame 1,200 in both), so it can be profiled there.
+
+- The indirect jump's range test was upside down: every `jr` within RAM2 left for the dispatcher, and a target outside it read the
+  map at the wrong place. Over 4,400 frames, enters went from 68M to 5.4M (KI1), from 64.5M to 6.2M (KI2).
+- Translated now: a conditional branch in a conditional branch's delay slot, `ldl`/`ldr` alone and halves with loads between,
+  `div`, `divu`, `dmult`, `dmultu`, `ddiv`, `ddivu`, `mfc0` of Cause but for the idle loop's pattern.
+- Loads' and stores' helpers keep only the registers C doesn't.
+- The DSP runs on hardware thread 4: the same slices in the same order, and whatever looks at the board waits for it to catch up, so
+  the machine is unchanged: hashes with and without it are equal, and equal to the PC's under Xenia.
+- The picture goes straight into a texture with 32-bit stores, with no fence wait.
+- A Catmull-Rom filter and a stretched quad. The internal resolution stays 320x240.
+
+Tested: the interpreter with the DSP on its core under Xenia gives the PC's hash at all 75 points over 1,500 frames, both games. Under
+qemu, translated, hashes with and without the DSP's core are equal at all 75 points, both games. The verifier: 6,000 frames of each,
+61.3M comparisons, no mismatch; it covered 5.6M branches in delay slots, about 128K `ldl` and of `ldr`, and 28 to 255 `div`, `divu`,
+`dmult`, `ddiv`. It didn't reach `dmultu` and `ddivu` (not run in those frames) nor Cause's inline read and the lean helpers on I/O
+(it leaves those out); those ran only in the chained fights, 4,400 frames of each, frames seen and right. Picture: sharp, bicubic and
+smooth stretched, captured from one frame of KI2's opening on Xenia.
+
+Not established: the speed gained, 32-bit mode with the new instructions, sound on the second core, the filters on the console.
+
+## Test 1 (2026-10-31): first version
 
 - Big-endian: RAM stays in the guest's byte order, values swap at access (`le16`, `le32`, `le64` in `mem.h`, `lwbrx` in generated
   code). The interpreter on PowerPC under Xenia gives `ki_hash` (RAM, registers, cycles, pc, sound output) equal to the x86 PC's every
@@ -26,11 +51,11 @@ From the fights: 60M guest instructions a second at most; helpers a frame ~2,000
 
 ## Tools
 
-- `tests/ki_test.c`, built by `tests/build.sh`: `qemu-ppc64 ki_test ki2 RUN_DIR DISK FRAMES SCRIPT [verify] [nochain] [slice=N] [dump=N DIR]`.
+- `tests/ki_test.c`, built by `tests/build.sh`: `qemu-ppc64 ki_test ki2 RUN_DIR DISK FRAMES SCRIPT [verify] [nochain] [async] [slice=N] [dump=N DIR]`.
 - Flag files beside the .xex: `ki_interp.txt` (no translator), `ki_game.txt` (1 or 2), `ki_script.txt`, `ki_hash.txt` (frame to stop at,
-  hash every 20), `ki_dump.txt` (frames between PPMs, `cache:`), `ki_nosave.txt`, `ki_dsw.txt`, `ki_nochain.txt`, `ki_verify.txt`, `ki_stop.txt`.
+  hash every 20), `ki_dump.txt` (frames between PPMs, `cache:`), `ki_nosave.txt`, `ki_dsw.txt`, `ki_nochain.txt`, `ki_verify.txt`, `ki_stop.txt`, `ki_dspsync.txt` (DSP on the game's thread), `ki_filter.txt`
+  (0 to 2), `ki_wide.txt`.
 
 ## Not done
 
-Interpreted still: COP1, `lwl`/`lwr` and `ldl`/`ldr` with a memory operation between the halves, `div`. DCS on its own hardware
-thread. Better scaling filters. A menu for options.
+Interpreted still: COP1, `lwl`/`lwr` alone, `sdl`/`sdr` alone. A menu for options, kept across runs.

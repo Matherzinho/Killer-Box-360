@@ -3,7 +3,7 @@
 Port para Xbox 360 feito por **Matherzin**, baseado no [UltraCombo](https://github.com/thefixinhixon/UltraCombo) (MIT).
 Xbox 360 port by **Matherzin**, based on UltraCombo.
 
-**Estado / Status:** teste 1, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
+**Estado / Status:** teste 2, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
 
 ## Português
 
@@ -29,7 +29,8 @@ Basta um dos dois jogos. Os arquivos são achados pelo CRC, seja qual for o nome
 ### Controles
 
 Analógico ou direcional movem. X, Y e RB são os socos (fraco, médio, forte). A, B e RT são os chutes. Start começa,
-Back coloca crédito. LB + Back alterna imagem nítida e suavizada. Segure Back + Start por 1 segundo para sair.
+Back coloca crédito. LB + Back troca o filtro (nítido, suavizado, bicúbico). LB + Start troca 4:3 e tela inteira esticada.
+Segure Back + Start por 1 segundo para sair.
 
 ### Compilar
 
@@ -48,7 +49,8 @@ O resultado é `build/KillerInstinct.xex`. O script baixa o UltraCombo no commit
 
 O jogo desenha por software, em MIPS, em uma imagem de 320x240 na memória. Não há um chip 3D para pedir mais resolução, e
 os gráficos são pré-renderizados nesse tamanho. Aumentar a resolução interna exigiria reescrever os desenhos do jogo e ter
-arte maior. A saída é sempre 720p: a imagem é ampliada exatamente 3 vezes (960x720) ou suavizada, em 4:3 com faixas pretas.
+arte maior. A saída é sempre 720p, ampliada pela GPU, sem detalhe novo: exatamente 3 vezes (960x720), bilinear ou Catmull-Rom,
+em 4:3 com faixas pretas ou esticada para 1280x720.
 
 ### Testes
 
@@ -71,7 +73,8 @@ From your own MAME files, beside the `.xex`: `kinst.zip` and `kinst\kinst.chd` f
 ### Controls
 
 Stick or D-pad to move. X, Y, RB punch (quick, medium, fierce). A, B, RT kick. Start begins, Back adds a credit. LB + Back
-toggles sharp and smooth picture. Hold Back + Start for a second to quit.
+goes through the filters (sharp, smooth, bicubic). LB + Start swaps 4:3 and stretched full screen. Hold Back + Start for a
+second to quit.
 
 ### Building
 
@@ -89,8 +92,8 @@ The result is `build/KillerInstinct.xex`. The script fetches UltraCombo at the c
 ### Why there is no 720p internal resolution
 
 The game draws in software, in MIPS, into a 320x240 image in memory. There is no 3D chip to ask for more pixels, and the art is
-pre-rendered at that size. The output is always 720p: the picture is scaled exactly 3 times (960x720) or smoothed, 4:3 with
-black bars.
+pre-rendered at that size. The output is always 720p, enlarged by the GPU with no new detail: exactly 3 times (960x720), bilinear
+or Catmull-Rom, 4:3 with black bars or stretched to 1280x720.
 
 ## Credits and licenses
 

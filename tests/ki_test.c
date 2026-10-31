@@ -2,6 +2,7 @@
 // the PowerPC it writes exactly. Xenia can't: it won't let a title write its executable pages.
 //   ki_test ki1|ki2 RUN_DIR DISK FRAMES SCRIPT_FILE [verify] [interp] [nochain]
 #include <malloc.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -110,6 +111,9 @@ static void run_frame(void)
 	}
 }
 
+static volatile bool dsp_stop;
+static void *dsp_thread(void *unused) { (void)unused; sound_thread_run(&dsp_stop); return NULL; }
+
 int main(int argc, char **argv)
 {
 	if (argc < 6) return 2;
@@ -118,7 +122,7 @@ int main(int argc, char **argv)
 	const bool ki1 = !strcmp(argv[1], "ki1");
 	run_dir = argv[2];
 	const int frames = atoi(argv[4]);
-	bool verify = false, interp = false, nochain = false;
+	bool verify = false, interp = false, nochain = false, async = false;
 	int slice = 0;
 	int dump_every = 0;
 	const char *dump_dir = ".";
@@ -126,6 +130,7 @@ int main(int argc, char **argv)
 		if (!strcmp(argv[i], "verify")) verify = true;
 		if (!strcmp(argv[i], "interp")) interp = true;
 		if (!strcmp(argv[i], "nochain")) nochain = true;
+		if (!strcmp(argv[i], "async")) async = true;
 		if (!strncmp(argv[i], "slice=", 6)) slice = atoi(argv[i] + 6);
 		if (!strncmp(argv[i], "dump=", 5)) { dump_every = atoi(argv[i] + 5); dump_dir = argv[i + 1]; i++; }
 	}
@@ -142,6 +147,11 @@ int main(int argc, char **argv)
 	cpu_reset();
 	rec_init();
 	load_script(argv[5]);
+	if (async) {
+		pthread_t t;
+		sound_async = true;
+		pthread_create(&t, NULL, dsp_thread, NULL);
+	}
 	const uint64_t start = (uint64_t)clock();
 	for (int f = 1; f <= frames; f++) {
 		uint32_t v[2] = { 0, 0 };
@@ -182,5 +192,7 @@ int main(int argc, char **argv)
 	printf("interpreted by opcode:%s\n", ops);
 	extern void jit_hot_report(void);
 	jit_hot_report();
+	extern void jit_verified_report(void);
+	jit_verified_report();
 	return 0;
 }

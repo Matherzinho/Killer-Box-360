@@ -1,0 +1,303 @@
+diff --git a/src/cpu.c b/src/cpu.c
+index 17a153a..85215d2 100644
+--- a/src/cpu.c
++++ b/src/cpu.c
+@@ -3,6 +3,9 @@
+ #include "cpu.h"
+ #include "mem.h"
+ #include "rec.h"
++#ifdef KI_JIT
++#include "jit.h"
++#endif
+ #include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -12,6 +15,15 @@ cpu_t cpu;
+ bool cpu_trace;
+ bool cpu_idle;
+ 
++static void mul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
++{
++    uint64_t al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
++    uint64_t ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;
++    uint64_t mid = (ll >> 32) + (uint32_t)lh + (uint32_t)hl;
++    *lo = (mid << 32) | (uint32_t)ll;
++    *hi = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
++}
++
+ #define RS ((op >> 21) & 31)
+ #define RT ((op >> 16) & 31)
+ #define RD ((op >> 11) & 31)
+@@ -71,6 +83,7 @@ static bool is_irq_poll_loop(uint32_t pc, uint32_t op)
+     if (p && (pc & 0xe0000000u) == 0x80000000u) {
+         uint32_t w[5];
+         memcpy(w, p, sizeof w);
++        for (int i = 0; i < 5; i++) w[i] = le32(w[i]);
+         int rt = (op >> 16) & 31;
+         match = w[1] == 0 &&
+                 (w[2] >> 26) == 0x0c && ((w[2] >> 21) & 31) == rt && ((w[2] >> 16) & 31) == rt &&
+@@ -173,7 +186,11 @@ static inline bool irq_pending(void)
+ // miss and flushed whenever the TLB or the current ASID changes.
+ tlbc_t tlbc[TLBC_SIZE];
+ 
++#ifdef KI_JIT
++static void tlbc_flush(void) { memset(tlbc, 0, sizeof tlbc); jit_tlb_changed(); }
++#else
+ static void tlbc_flush(void) { memset(tlbc, 0, sizeof tlbc); }
++#endif
+ 
+ static void tlbc_fill(uint32_t va, uint32_t pa, bool dirty)
+ {
+@@ -246,7 +263,7 @@ static void cover_note_smc(uint32_t pa)
+         if (va & (size - 1)) { cpu_exception(EXC_ADEL, va, true); return 0; } \
+         if (!translate(va, false, &pa)) return 0;                           \
+         uint8_t *p = mem_ptr(pa);                                           \
+-        if (p) { type v; memcpy(&v, p, size); return v; }                   \
++        if (p) { type v; memcpy(&v, p, size); return (type)LE_ANY(v, size); } \
+         if (size == 8) {                                                    \
+             uint64_t lo = io_read(pa, 4), hi = io_read(pa + 4, 4);          \
+             return (type)(lo | (hi << 32));                                 \
+@@ -254,6 +271,16 @@ static void cover_note_smc(uint32_t pa)
+         return (type)io_read(pa, size);                                     \
+     }
+ 
++#ifdef KI_JIT
++// A store over translated code that changes it throws the translations away; the verifier logs stores.
++#define STORE_HOOK(pa, p, v, size) do {                                     \
++        if (jit_logging) jit_log_store(pa, p, size);                        \
++        if (jit_is_code(pa) && memcmp(p, &v, size)) jit_code_written();     \
++    } while (0)
++#else
++#define STORE_HOOK(pa, p, v, size) do { } while (0)
++#endif
++
+ #define DEF_STORE(name, type, size)                                         \
+     static inline void name(uint32_t va, type v)                            \
+     {                                                                       \
+@@ -265,6 +292,8 @@ static void cover_note_smc(uint32_t pa)
+             if (pa >= 0x1fc00000u) return; /* ROM */                        \
+             if (cover && cover_hit(pa)) cover_note_smc(pa);                 \
+             if (pa - rec_code_lo < rec_code_size) rec_code_gen++;           \
++            v = (type)LE_ANY(v, size);                                      \
++            STORE_HOOK(pa, p, v, size);                                     \
+             memcpy(p, &v, size); ram_touch(p); return;                      \
+         }                                                                   \
+         if (size == 8) {                                                    \
+@@ -297,7 +326,7 @@ static inline uint32_t fetch(uint32_t va)
+         cpu_exception(EXC_IBE, va, false);
+         return 0;
+     }
+-    uint32_t v; memcpy(&v, p, 4); return v;
++    uint32_t v; memcpy(&v, p, 4); return le32(v);
+ }
+ 
+ /* ---------------------------------------------------------------- */
+@@ -637,10 +666,11 @@ static void exec_special(uint32_t op)
+         if (b == 0) { cpu.lo = SX32(0xffffffffu); cpu.hi = SX32(a); }
+         else { cpu.lo = SX32(a / b); cpu.hi = SX32(a % b); }
+         break; }
+-    case 0x1c: { __int128 p = (__int128)(int64_t)rs * (int64_t)rt;             // DMULT
+-        cpu.lo = (uint64_t)p; cpu.hi = (uint64_t)(p >> 64); break; }
+-    case 0x1d: { unsigned __int128 p = (unsigned __int128)rs * rt;             // DMULTU
+-        cpu.lo = (uint64_t)p; cpu.hi = (uint64_t)(p >> 64); break; }
++    case 0x1c: mul64(rs, rt, &cpu.hi, &cpu.lo);                                // DMULT
++        if ((int64_t)rs < 0) cpu.hi -= rt;
++        if ((int64_t)rt < 0) cpu.hi -= rs;
++        break;
++    case 0x1d: mul64(rs, rt, &cpu.hi, &cpu.lo); break;                         // DMULTU
+     case 0x1e: { int64_t a = (int64_t)rs, b = (int64_t)rt;                     // DDIV
+         if (b == 0) { cpu.lo = a < 0 ? 1 : ~0ull; cpu.hi = a; }
+         else if (a == INT64_MIN && b == -1) { cpu.lo = a; cpu.hi = 0; }
+@@ -930,6 +960,26 @@ bool rec_op(uint32_t op, uint32_t pc, bool delay)
+     return irq_dirty || cpu_idle || cpu.pc != pc + 4;
+ }
+ 
++// ki360's verifier: the instructions of one translated block, plainly, with nothing checked between them.
++void cpu_interp_replay(uint64_t until)
++{
++    bool idle = cpu_idle;
++    while (cpu.cycles < until || cpu.next_delay) {
++        cpu.cur_pc = cpu.pc;
++        cpu.in_delay = cpu.next_delay;
++        exc_raised = false;
++        cpu.next_delay = false;
++        uint32_t op = fetch(cpu.pc);
++        if (exc_raised) break;
++        cpu.pc = cpu.npc;
++        cpu.npc += 4;
++        exec(op);
++        cpu.cycles++;
++        if (exc_raised) break;
++    }
++    cpu_idle = idle;
++}
++
+ uint64_t cpu_run(uint64_t n)
+ {
+     uint64_t start = cpu.cycles;
+@@ -945,6 +995,17 @@ uint64_t cpu_run(uint64_t n)
+             cpu.in_delay = false;
+             exc_raised = false;
+         }
++#ifdef KI_JIT
++        if (!cpu.in_delay && jit_enabled) {
++            void *code = jit_lookup(cpu.pc);
++            if (code) {
++                rec_deadline = end < cpu.next_compare ? end : cpu.next_compare;
++                if (jit_verify) jit_verify_run(code); else jit_enter(code);
++                compare_check();
++                continue;
++            }
++        }
++#endif
+         if (!cpu.in_delay && rec_enabled) {
+             rec_fn_t f = rec_lookup(cpu.pc);
+             if (f) {
+diff --git a/src/dcs.c b/src/dcs.c
+index 62827d7..f235b1d 100644
+--- a/src/dcs.c
++++ b/src/dcs.c
+@@ -114,6 +114,8 @@ static void dm_write(uint16_t addr, uint16_t v)
+ 
+ static void sample_out(int16_t s)
+ {
++    extern uint64_t ki_audio_hash;
++    ki_audio_hash = (ki_audio_hash ^ (uint16_t)s) * 0x100000001b3ull;
+     output.ring[output.wpos++ % RING] = s;
+     if (output.wpos - output.rpos > RING) output.rpos = output.wpos - RING;
+ }
+@@ -132,6 +134,12 @@ static void reboot(void)
+ 
+ static bool load_rom(const char *dir, const char *name, uint32_t word_offset)
+ {
++#ifdef KI_XBOX
++    extern bool ki_load_rom(const char *name, uint8_t *buf, size_t size);
++    uint8_t *buf = malloc(0x80000);
++    size_t n = ki_load_rom(name, buf, 0x80000) ? 0x80000 : 0;
++    (void)dir;
++#else
+     char path[4096];
+     snprintf(path, sizeof path, "%s/%s", dir, name);
+     FILE *f = fopen(path, "rb");
+@@ -139,6 +147,7 @@ static bool load_rom(const char *dir, const char *name, uint32_t word_offset)
+     uint8_t *buf = malloc(0x80000);
+     size_t n = fread(buf, 1, 0x80000, f);
+     fclose(f);
++#endif
+     for (size_t i = 0; i < n; i++) rom[word_offset + i] = 0xff00 | buf[i];
+     free(buf);
+     return n == 0x80000;
+diff --git a/src/ide.c b/src/ide.c
+index 80dfabe..19831ab 100644
+--- a/src/ide.c
++++ b/src/ide.c
+@@ -3,6 +3,7 @@
+ // scores) are kept in memory so save states cover them, and saved to a small
+ // settings file of their own by ide_flush(); the image itself stays as it is.
+ #include "ide.h"
++#include "mem.h"
+ #include "cpu.h"
+ #include "third_party/libchdr/include/libchdr/chd.h"
+ #include <stdio.h>
+@@ -347,7 +348,7 @@ static void command(uint8_t c)
+     if (d.drvhead & 0x10) { d.status = 0; return; }
+     switch (c) {
+     case 0xec: // IDENTIFY DEVICE
+-        memcpy(d.buf, d.identify, 512);
++        for (int i = 0; i < 256; i++) d.buf[i] = le16(d.identify[i]);
+         d.buf_pos = 0; d.remaining = 1; d.reading = true; d.lba = ~0u;
+         d.status = ST_DRDY | ST_DSC | ST_DRQ;
+         schedule_irq();
+@@ -387,7 +388,7 @@ static void command(uint8_t c)
+ static uint16_t data_read(void)
+ {
+     if (!d.reading || !(d.status & ST_DRQ)) return 0xffff;
+-    uint16_t v = d.buf[d.buf_pos++];
++    uint16_t v = le16(d.buf[d.buf_pos++]);
+     if (d.buf_pos >= 256) {
+         d.status &= ~ST_DRQ;
+         if (d.lba != ~0u) {
+@@ -404,7 +405,7 @@ static uint16_t data_read(void)
+ static void data_write(uint16_t v)
+ {
+     if (!d.writing || !(d.status & ST_DRQ)) return;
+-    d.buf[d.buf_pos++] = v;
++    d.buf[d.buf_pos++] = le16(v);
+     if (d.buf_pos >= 256) {
+         if (d.lba < d.total) write_sector(d.lba, d.buf);
+         d.lba++;
+diff --git a/src/main.c b/src/main.c
+index 8df3086..c8e0f29 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -298,6 +298,12 @@ void run_frame(void)
+             remaining -= slice;
+         }
+     }
++    if (m.frame % 20 == 0 && getenv("KI_HASH")) {
++        extern uint64_t ki_audio_hash;
++        fprintf(stderr, "ki360 hash %llu: %016llx audio %016llx cycles %llu pc %08x\n", (unsigned long long)m.frame, (unsigned long long)ki_hash(),
++                (unsigned long long)ki_audio_hash, (unsigned long long)cpu.cycles, (unsigned)cpu.pc);
++        if (getenv("KI_RAM_AT") && (int)m.frame == atoi(getenv("KI_RAM_AT"))) { FILE *o = fopen("ki_ram.bin", "wb"); fwrite(ram, 1, RAM_SIZE, o); fclose(o); }
++    }
+ }
+ 
+ void to_rgb(uint32_t *dst)
+diff --git a/src/mem.c b/src/mem.c
+index 36c25a1..9f145f7 100644
+--- a/src/mem.c
++++ b/src/mem.c
+@@ -7,11 +7,26 @@
+ #include "sound.h"
+ #include <stdio.h>
+ 
+-uint8_t ram[RAM_SIZE];
++__attribute__((aligned(4096))) uint8_t ram[RAM_SIZE];
+ uint8_t ram_dirty[RAM_PAGES];
+-uint8_t rom[ROM_SIZE];
++__attribute__((aligned(4096))) uint8_t rom[ROM_SIZE];
+ hw_t hw = { .p1 = 0xffffffffu, .p2 = 0xffffffffu, .volume = 0xffffffffu, .dsw = 0xffffffffu };
+ 
++uint64_t ki_audio_hash;
++uint64_t ki_hash(void)
++{
++    uint64_t h = 0xcbf29ce484222325ull;
++    (void)sound_rate();                  // runs the DSP's queued slices, so the output hash is up to date
++    for (size_t i = 0; i < RAM_SIZE; i++) { h ^= ram[i]; h *= 0x100000001b3ull; }
++    for (int i = 0; i < 32; i++) { h ^= cpu.r[i]; h *= 0x100000001b3ull; }
++    h ^= cpu.hi; h *= 0x100000001b3ull;
++    h ^= cpu.lo; h *= 0x100000001b3ull;
++    h ^= cpu.pc; h *= 0x100000001b3ull;
++    h ^= cpu.cycles; h *= 0x100000001b3ull;
++    h ^= ki_audio_hash; h *= 0x100000001b3ull;
++    return h;
++}
++
+ const uint16_t *video_base(void)
+ {
+     return (const uint16_t *)&ram0[(hw.vram_control & 4) ? 0x58000 : 0x30000];
+diff --git a/src/mem.h b/src/mem.h
+index 7f4cef8..792c875 100644
+--- a/src/mem.h
++++ b/src/mem.h
+@@ -6,6 +6,20 @@
+ 
+ #include "rec_abi.h"     // RAM0_SIZE, RAM2_SIZE, ROM_SIZE, RAM_SIZE, RAM_PAGES
+ 
++// ki360: guest memory keeps the guest's byte order (little-endian) on any host; these turn its values to the host's.
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++static inline uint16_t le16(uint16_t v) { return __builtin_bswap16(v); }
++static inline uint32_t le32(uint32_t v) { return __builtin_bswap32(v); }
++static inline uint64_t le64(uint64_t v) { return __builtin_bswap64(v); }
++#else
++static inline uint16_t le16(uint16_t v) { return v; }
++static inline uint32_t le32(uint32_t v) { return v; }
++static inline uint64_t le64(uint64_t v) { return v; }
++#endif
++#define LE_ANY(v, size) ((size) == 1 ? (v) : (size) == 2 ? le16((uint16_t)(v)) : (size) == 4 ? le32((uint32_t)(v)) : le64((uint64_t)(v)))
++// A hash of the machine that doesn't depend on the host's byte order, to compare hosts.
++uint64_t ki_hash(void);
++
+ // Both RAMs live in one array so save states can track them page by page.
+ extern uint8_t ram[RAM_SIZE];
+ #define ram0 (ram)

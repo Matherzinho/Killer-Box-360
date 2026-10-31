@@ -1,0 +1,99 @@
+# Killer Instinct no Xbox 360 / on the Xbox 360
+
+Port para Xbox 360 feito por **Matherzin**, baseado no [UltraCombo](https://github.com/thefixinhixon/UltraCombo) (MIT).
+Xbox 360 port by **Matherzin**, based on UltraCombo.
+
+**Estado / Status:** teste 1, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
+
+## Português
+
+Roda os fliperamas Killer Instinct (1994) e Killer Instinct 2 (1996) em um Xbox 360 desbloqueado (RGH/JTAG).
+
+**Este projeto não tem jogo nenhum:** nem ROM, nem disco, nem código do jogo, nem no repositório nem no `.xex`. Você usa os
+seus próprios arquivos. O `.xex` traduz o código MIPS do arquivo para PowerPC no próprio console, enquanto o jogo roda.
+
+### O que você precisa
+
+Dos seus próprios arquivos do MAME, na pasta do `.xex`:
+
+```
+KillerInstinct.xex
+kinst.zip            Killer Instinct: boot ROM e ROMs de som
+kinst\kinst.chd      Killer Instinct: disco
+kinst2.zip           Killer Instinct 2: boot ROM e ROMs de som
+kinst2\kinst2.chd    Killer Instinct 2: disco
+```
+
+Basta um dos dois jogos. Os arquivos são achados pelo CRC, seja qual for o nome dentro do zip.
+
+### Controles
+
+Analógico ou direcional movem. X, Y e RB são os socos (fraco, médio, forte). A, B e RT são os chutes. Start começa,
+Back coloca crédito. LB + Back alterna imagem nítida e suavizada. Segure Back + Start por 1 segundo para sair.
+
+### Compilar
+
+Precisa de Linux ou WSL, Python 3, CMake, Ninja, e do [xsdk](https://github.com/xenosworks/xsdk) com o GCC dele
+(`powerpc-xsdk-elf`), compilado como o `docs/GETTING_STARTED.md` do xsdk explica.
+
+```bash
+git clone <este repositório> ki360
+XSDK_HOME=/caminho/com/xsdk-e-xsdk-gcc ki360/build.sh
+```
+
+O resultado é `build/KillerInstinct.xex`. O script baixa o UltraCombo no commit de `patches/base-commit.txt` e aplica
+`patches/ultracombo-xsdk.patch`. Nenhum dado de jogo entra na compilação.
+
+### Por que não roda em 720p interno
+
+O jogo desenha por software, em MIPS, em uma imagem de 320x240 na memória. Não há um chip 3D para pedir mais resolução, e
+os gráficos são pré-renderizados nesse tamanho. Aumentar a resolução interna exigiria reescrever os desenhos do jogo e ter
+arte maior. A saída é sempre 720p: a imagem é ampliada exatamente 3 vezes (960x720) ou suavizada, em 4:3 com faixas pretas.
+
+### Testes
+
+`tests/` roda a máquina e o tradutor em Linux big-endian, sob `qemu-ppc64`. O Xenia não serve para o tradutor: ele não deixa
+um título escrever nas próprias páginas executáveis. O modo `verify` executa cada bloco traduzido e depois o interpretador
+a partir do mesmo estado, e compara registradores e escritas.
+
+## English
+
+Runs the arcade games Killer Instinct (1994) and Killer Instinct 2 (1996) on a modded Xbox 360 (RGH/JTAG).
+
+**This project contains no game:** no ROM, disk or game code, neither in the repository nor in the `.xex`. You supply your own
+files. The `.xex` translates the MIPS code from them to PowerPC on the console itself, as the game runs.
+
+### What you need
+
+From your own MAME files, beside the `.xex`: `kinst.zip` and `kinst\kinst.chd` for Killer Instinct, `kinst2.zip` and
+`kinst2\kinst2.chd` for Killer Instinct 2. One game is enough. Files are found by CRC, whatever they are called in the zip.
+
+### Controls
+
+Stick or D-pad to move. X, Y, RB punch (quick, medium, fierce). A, B, RT kick. Start begins, Back adds a credit. LB + Back
+toggles sharp and smooth picture. Hold Back + Start for a second to quit.
+
+### Building
+
+You need Linux or WSL, Python 3, CMake, Ninja, and [xsdk](https://github.com/xenosworks/xsdk) with its GCC
+(`powerpc-xsdk-elf`), built as xsdk's `docs/GETTING_STARTED.md` explains.
+
+```bash
+git clone <this repository> ki360
+XSDK_HOME=/path/with/xsdk-and-xsdk-gcc ki360/build.sh
+```
+
+The result is `build/KillerInstinct.xex`. The script fetches UltraCombo at the commit in `patches/base-commit.txt` and applies
+`patches/ultracombo-xsdk.patch`. No game data goes into the build.
+
+### Why there is no 720p internal resolution
+
+The game draws in software, in MIPS, into a 320x240 image in memory. There is no 3D chip to ask for more pixels, and the art is
+pre-rendered at that size. The output is always 720p: the picture is scaled exactly 3 times (960x720) or smoothed, 4:3 with
+black bars.
+
+## Credits and licenses
+
+ki360's own code: MIT (see `LICENSE`). UltraCombo, xsdk and libchdr are their authors', under their licenses. Parts of the
+machine's behaviour come from MAME (BSD-3-Clause, by way of UltraCombo). Killer Instinct is a trademark of its owners; this
+project has no connection with them.

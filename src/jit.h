@@ -9,9 +9,11 @@ extern bool jit_enabled;
 extern bool jit_verify;
 // Blocks jump straight to each other once both exist. Xenia doesn't see code rewritten in place: off there.
 extern bool jit_chain;
+// The game's loop reading a sector from the disk's data port goes as one copy.
+extern bool jit_bulk;
 
 typedef struct {
-	uint64_t blocks, flushes, code_bytes, slow_loads, slow_stores, ops, enters;
+	uint64_t blocks, flushes, code_bytes, slow_loads, slow_stores, ops, enters, disk_words;
 	uint64_t verified, skipped, mismatches;
 	uint64_t op_count[64];
 } jit_stats_t;

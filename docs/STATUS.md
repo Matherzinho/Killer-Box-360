@@ -3,7 +3,29 @@
 Killer Instinct and Killer Instinct 2 for the Xbox 360, from the player's files, on UltraCombo's machine (commit in
 `patches/base-commit.txt`) with `src/jit.c`, a MIPS III to PowerPC translator that runs on the console, in xsdk's `.jit` pool.
 
-## Test 2 (2026-10-31): the console's log from test 1, answered; never run on the console
+## Test 3 (2026-11-01): the console's log from test 2, answered; never run on the console
+
+Test 2 ran on the console, KI2 only in its log: 60 fps in the fights, with 3 to 9 ms a frame to spare. It fell to 51-53 fps while
+reading the disk: about 75 frames missed in each window with a load, about 6.2M data port words. The extra emulation time, 1.9 ms a
+frame over 600 frames, comes to the 1.2 s lost. Each word went through a helper, and CHD blocks (4 KB) were read and unpacked on the
+game's thread. How the time divides between the two wasn't measured.
+
+- The loop reading the data port, recognised at translation, copies most of a sector at once. Slow loads over 4,400 frames: 10.3M to
+  213K (KI1), 10.7M to 388K (KI2).
+- Blocks are read and unpacked on hardware thread 1, 128 KB ahead of a sequential read. The game's thread only waits on a miss.
+- `sdl`/`sdr` alone are translated: 18,600 a frame went through the interpreter in some scenes of KI2, at 3 ms a frame.
+- The log gives the longest emulation of a frame, the wait for the disk, and the words copied.
+
+Tested: the interpreter with the DSP and the disk on their cores, from the CHDs, under Xenia gives the PC's hash at all 75 points over
+1,500 frames, both games. Under qemu, translated, from raw disks, hashes with and without those threads are equal at all 75 points, both
+games. `selftest`: `sdl`, `sdr`, `ldl`, `ldr`, `div`, `divu`, `dmult`, `dmultu`, `ddiv`, `ddivu` against the interpreter, random values, every
+alignment, 2,000 comparisons, none different. The verifier: 61.3M comparisons, none different, before the read-ahead grew, which doesn't
+touch the translator. It leaves out the copy, which ran only in the chained fights under qemu: 6.5M and 7.6M words, loads and frames right.
+
+Not established: the fps during loads, the disk's thread on the console, the inline `sdl`/`sdr` and the copy on Xenon. KI1 hasn't been
+logged on the console since test 1.
+
+## Test 2 (2026-10-31): the console's log from test 1, answered
 
 Test 1 ran on the console: picture right, 33 to 53 fps in most scenes, 60 only in the quietest. The log's `enters` went with the
 time: 45,800 a frame at 25 ms of emulation, 2,500 at 5 ms. `tests/` reproduced the console's count exactly (22,862,804 enters at
@@ -51,11 +73,11 @@ From the fights: 60M guest instructions a second at most; helpers a frame ~2,000
 
 ## Tools
 
-- `tests/ki_test.c`, built by `tests/build.sh`: `qemu-ppc64 ki_test ki2 RUN_DIR DISK FRAMES SCRIPT [verify] [nochain] [async] [slice=N] [dump=N DIR]`.
+- `tests/ki_test.c`, built by `tests/build.sh`: `qemu-ppc64 ki_test ki2 RUN_DIR DISK FRAMES SCRIPT [verify] [nochain] [async] [nobulk] [selftest] [slice=N] [dump=N DIR]`.
 - Flag files beside the .xex: `ki_interp.txt` (no translator), `ki_game.txt` (1 or 2), `ki_script.txt`, `ki_hash.txt` (frame to stop at,
-  hash every 20), `ki_dump.txt` (frames between PPMs, `cache:`), `ki_nosave.txt`, `ki_dsw.txt`, `ki_nochain.txt`, `ki_verify.txt`, `ki_stop.txt`, `ki_dspsync.txt` (DSP on the game's thread), `ki_filter.txt`
+  hash every 20), `ki_dump.txt` (frames between PPMs, `cache:`), `ki_nosave.txt`, `ki_dsw.txt`, `ki_nochain.txt`, `ki_verify.txt`, `ki_stop.txt`, `ki_dspsync.txt` (DSP on the game's thread), `ki_idesync.txt` (disk too), `ki_nobulk.txt` (no copy of the data port), `ki_filter.txt`
   (0 to 2), `ki_wide.txt`.
 
 ## Not done
 
-Interpreted still: COP1, `lwl`/`lwr` alone, `sdl`/`sdr` alone. A menu for options, kept across runs.
+Interpreted still: COP1, `lwl`/`lwr` alone. A menu for options, kept across runs.

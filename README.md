@@ -3,7 +3,7 @@
 Port para Xbox 360 feito por **Matherzin**, baseado no [UltraCombo](https://github.com/thefixinhixon/UltraCombo) (MIT).
 Xbox 360 port by **Matherzin**, based on UltraCombo.
 
-**Estado / Status:** teste 2, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
+**Estado / Status:** teste 3, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
 
 ## Português
 

@@ -275,7 +275,7 @@ index 62827d7..b12019d 100644
      int n = 0;
      while (n < max && output.rpos != output.wpos) out[n++] = output.ring[output.rpos++ % RING];
 diff --git a/src/ide.c b/src/ide.c
-index 80dfabe..19831ab 100644
+index 80dfabe..f51ca2c 100644
 --- a/src/ide.c
 +++ b/src/ide.c
 @@ -3,6 +3,7 @@
@@ -286,7 +286,110 @@ index 80dfabe..19831ab 100644
  #include "cpu.h"
  #include "third_party/libchdr/include/libchdr/chd.h"
  #include <stdio.h>
-@@ -347,7 +348,7 @@ static void command(uint8_t c)
+@@ -68,10 +69,102 @@ void ide_power_on(void)
+     d.size = size;
+ }
+ 
++#ifdef KI_XBOX
++#define PF_SLOTS 64
++#define PF_AHEAD 32
++#define PF_SPIN() __asm__ volatile("or 31,31,31")
++enum { PF_FREE, PF_ASKED, PF_READY };
++static struct { volatile uint64_t at; volatile int state; uint8_t *data; } pf[PF_SLOTS];
++static uint8_t pf_queue[128];
++static volatile uint32_t pf_w, pf_r;
++static uint64_t pf_last = ~0ull;
++static bool ide_async;
++uint64_t ide_wait_ticks;
++
++static void fetch_block(uint64_t blk, uint8_t *b)
++{
++    memset(b, 0, block_bytes);                  // unreadable: zeros
++    if (chd) chd_read(chd, (uint32_t)blk, b);
++    else if (fseek64(raw, (long long)(blk * block_bytes), SEEK_SET) == 0 && fread(b, 1, block_bytes, raw) > 0) {}
++}
++
++static void pf_ask(uint64_t blk)
++{
++    const int i = (int)(blk % PF_SLOTS);
++    while (pf[i].state == PF_ASKED) PF_SPIN();
++    pf[i].at = blk;
++    __asm__ volatile("lwsync");
++    pf[i].state = PF_ASKED;
++    pf_queue[pf_w % sizeof pf_queue] = (uint8_t)i;
++    __asm__ volatile("lwsync");
++    pf_w = pf_w + 1;
++}
++
++// The block into the cache's slot, by swapping buffers with the thread's.
++static void pf_take(int slot, uint64_t blk)
++{
++    const int i = (int)(blk % PF_SLOTS);
++    const uint64_t t0 = __builtin_ppc_get_timebase();
++    if (pf[i].at != blk || pf[i].state == PF_FREE) pf_ask(blk);
++    while (pf[i].state != PF_READY) PF_SPIN();
++    __asm__ volatile("lwsync");
++    uint8_t *b = cache[slot].data;
++    cache[slot].data = pf[i].data;
++    cache[slot].at = blk;
++    pf[i].data = b;
++    pf[i].at = ~0ull;
++    pf[i].state = PF_FREE;
++    ide_wait_ticks += __builtin_ppc_get_timebase() - t0;
++    if (blk == pf_last + 1)
++        for (uint64_t next = blk + 1; next <= blk + PF_AHEAD && next * block_bytes < d.size; next++) {
++            const int k = (int)(next % PF_SLOTS);
++            if (pf[k].at == next || cache[next % CACHE_SLOTS].at == next || pf[k].state == PF_ASKED) continue;
++            pf_ask(next);
++        }
++    pf_last = blk;
++}
++
++bool ide_async_begin(void)
++{
++    for (int i = 0; i < PF_SLOTS; i++) {
++        pf[i].at = ~0ull;
++        pf[i].state = PF_FREE;
++        pf[i].data = malloc(block_bytes);
++        if (!pf[i].data) return false;
++    }
++    ide_async = true;
++    return true;
++}
++void ide_async_end(void) { ide_async = false; }
++bool ide_is_async(void) { return ide_async; }
++uint32_t ide_block_size(void) { return block_bytes; }
++
++void ide_thread_run(volatile bool *stop)
++{
++    for (;;) {
++        const uint32_t r = pf_r;
++        if (r == pf_w) {
++            if (*stop) return;
++            PF_SPIN();
++            continue;
++        }
++        __asm__ volatile("lwsync");
++        const int i = pf_queue[r % sizeof pf_queue];
++        fetch_block(pf[i].at, pf[i].data);
++        __asm__ volatile("lwsync");
++        pf[i].state = PF_READY;
++        pf_r = r + 1;
++    }
++}
++#endif
++
+ static const uint8_t *image_block(uint64_t blk)
+ {
+     int slot = (int)(blk % CACHE_SLOTS);
+     if (cache[slot].at == blk) return cache[slot].data;
++#ifdef KI_XBOX
++    if (ide_async) { pf_take(slot, blk); return cache[slot].data; }
++#endif
+     uint8_t *b = cache[slot].data;
+     memset(b, 0, block_bytes);                  // unreadable: zeros
+     if (chd) {
+@@ -347,7 +440,7 @@ static void command(uint8_t c)
      if (d.drvhead & 0x10) { d.status = 0; return; }
      switch (c) {
      case 0xec: // IDENTIFY DEVICE
@@ -295,7 +398,7 @@ index 80dfabe..19831ab 100644
          d.buf_pos = 0; d.remaining = 1; d.reading = true; d.lba = ~0u;
          d.status = ST_DRDY | ST_DSC | ST_DRQ;
          schedule_irq();
-@@ -387,7 +388,7 @@ static void command(uint8_t c)
+@@ -387,7 +480,7 @@ static void command(uint8_t c)
  static uint16_t data_read(void)
  {
      if (!d.reading || !(d.status & ST_DRQ)) return 0xffff;
@@ -304,7 +407,7 @@ index 80dfabe..19831ab 100644
      if (d.buf_pos >= 256) {
          d.status &= ~ST_DRQ;
          if (d.lba != ~0u) {
-@@ -404,7 +405,7 @@ static uint16_t data_read(void)
+@@ -404,7 +497,7 @@ static uint16_t data_read(void)
  static void data_write(uint16_t v)
  {
      if (!d.writing || !(d.status & ST_DRQ)) return;
@@ -313,6 +416,47 @@ index 80dfabe..19831ab 100644
      if (d.buf_pos >= 256) {
          if (d.lba < d.total) write_sector(d.lba, d.buf);
          d.lba++;
+@@ -463,6 +556,22 @@ void ide_devctl(uint32_t v)
+     set_irq(d.irq);
+ }
+ 
++#ifdef KI_XBOX
++// Words of the sector being read straight to dst, in the guest's order, as the data port would give them one by one. Up to
++// max_words, but never the last of the sector or of those asked for: that one goes through the port, and does what ending does.
++int ide_read_bulk(uint8_t *dst, int max_words)
++{
++    if (!d.reading || !(d.status & ST_DRQ)) return 0;
++    int n = 256 - d.buf_pos;
++    if (n > max_words) n = max_words;
++    n--;
++    if (n <= 0) return 0;
++    memcpy(dst, &d.buf[d.buf_pos], (size_t)n * 2);
++    d.buf_pos += n;
++    return n;
++}
++#endif
++
+ void ide_tick(int cycles)
+ {
+     if (d.irq_delay >= 0) {
+diff --git a/src/ide.h b/src/ide.h
+index fa44ecf..cf8bdab 100644
+--- a/src/ide.h
++++ b/src/ide.h
+@@ -30,3 +30,13 @@ uint64_t ide_image_id(void);             // identity of the image (for netplay)
+ 
+ // Save state: copy the controller state to/from buf (NULL: just return the size).
+ size_t ide_state(uint8_t *buf, bool load);
++
++#ifdef KI_XBOX
++int  ide_read_bulk(uint8_t *dst, int max_words);
++bool ide_async_begin(void);            // from now on another thread reads, in ide_thread_run
++void ide_async_end(void);
++bool ide_is_async(void);
++uint32_t ide_block_size(void);
++void ide_thread_run(volatile bool *stop);
++extern uint64_t ide_wait_ticks;        // timebase ticks the game's thread waited for blocks
++#endif
 diff --git a/src/main.c b/src/main.c
 index 8df3086..c8e0f29 100644
 --- a/src/main.c

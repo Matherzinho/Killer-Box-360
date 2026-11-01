@@ -11,6 +11,7 @@
 // cr2 holds a branch's condition across its delay slot: non-volatile, so helpers leave it alone.
 #include "jit.h"
 #include "cpu.h"
+#include "ide.h"
 #include "mem.h"
 #include "rec.h"
 #include <stddef.h>
@@ -24,7 +25,7 @@
 __asm__(".section .jit,\"awx\",@nobits\n.balign 0x10000\n.skip 0x800000\n.previous\n");
 #endif
 
-bool jit_enabled, jit_verify, jit_chain;
+bool jit_enabled, jit_verify, jit_chain, jit_bulk = true;
 jit_stats_t jit_stats;
 
 enum { R0 = 0, RSP = 1, S3 = 3, S4 = 4, S11 = 11, S12 = 12, RWR = 27, RCYC = 28, RDL = 29, RRD = 30, RCPU = 31 };
@@ -50,7 +51,7 @@ static struct {
 	uint8_t *code_pages;                 // a byte per page of RAM
 	uint8_t *vcount;
 	void (*enter)(void *);
-	uint32_t *exit_pc, *exit_nopc, *exit_save, *exit_delay, *ind, *link, *t_load, *t_store, *t_op;
+	uint32_t *exit_pc, *exit_nopc, *exit_save, *exit_delay, *ind, *link, *t_load, *t_store, *t_op, *t_bulk;
 	bool flush_pending;
 	struct { uint32_t va; uint32_t code; } *other;
 	struct { uint32_t *branch; int kind; int a, b; uint32_t pc, info; uint32_t *back; } stubs[MAX_STUBS];
@@ -337,6 +338,23 @@ int h_op(uint32_t op, uint32_t pc, uint32_t dl)
 	return stop;
 }
 
+// The disk's data port, from a loop's address and its end, in guest addresses: words copied, all but the loop's last word in
+// this sector, which goes the usual way and does what ending a sector does. 0 when it can't be done here.
+uint32_t h_ide_bulk(uint32_t va, uint32_t end)
+{
+	if ((va & 0xc0000000u) != 0x80000000u || (va & 1) || end <= va) return 0;
+	const uint32_t pa = va & 0x1fffffffu, bytes = end - va;
+	const bool in_ram = (pa < RAM0_SIZE && bytes <= RAM0_SIZE - pa) || (pa - 0x08000000u < RAM2_SIZE && bytes <= RAM2_SIZE - (pa - 0x08000000u));
+	if (!in_ram) return 0;
+	const int words = (int)(bytes > 512 ? 512 : bytes) / 2;
+	// Over translated code it must go through the stores' way.
+	const uint32_t first = pa < RAM0_SIZE ? pa : RAM0_SIZE + (pa - 0x08000000u);
+	if (g.code_pages[first >> 12] || g.code_pages[(first + (uint32_t)words * 2) >> 12]) return 0;
+	const int n = ide_read_bulk(mem_ptr(pa), words);
+	jit_stats.disk_words += (uint64_t)n;
+	return (uint32_t)n;
+}
+
 // ---- the fixed code ----
 static void emit_fixed(void)
 {
@@ -462,6 +480,19 @@ static void emit_fixed(void)
 	clrldi32(3, S11);
 	call((void *)h_store);
 	THUNK_TAIL();
+
+	// r3 the address, r4 the end: words copied in r3
+	g.t_bulk = g.p;
+	mflr(R0);
+	stw(R0, RSP, SAVE_LR);
+	save_volatile();
+	clrldi32(4, S4);
+	clrldi32(3, S3);
+	call((void *)h_ide_bulk);
+	load_volatile();
+	lwz(R0, RSP, SAVE_LR);
+	mtlr(R0);
+	blr();
 
 	// r3 op, r4 guest pc, r11 delay
 	g.t_op = g.p;
@@ -641,6 +672,39 @@ static void gen_ldlr(uint32_t op, int rt, int rs, int imm, uint32_t pc, bool dl)
 	int d = dst(rt);
 	or_(d, S12, S4);
 	if (rt && pin[rt] < 0) std_(d, RCPU, OFF_R(rt));
+	add_stub(slow, ST_OP, dl ? 1 : 0, 0, pc, op, g.p);
+}
+
+// sdl and sdr without their other half: the aligned doubleword, changed in part, as the interpreter does.
+static void gen_sdlr(uint32_t op, int rt, int rs, int imm, uint32_t pc, bool dl)
+{
+	ea_of(rs, imm);
+	uint32_t *slow = page_lookup(RWR);
+	rlwinm(S12, S12, 0, 0, 28);
+	addi(R0, S12, 4);
+	lwbrx(S4, 0, R0);
+	lwbrx(R0, 0, S12);
+	sldi(S4, S4, 32);
+	or_(S4, S4, R0);
+	rlwinm(S11, S11, 3, 26, 28);             // eight times the address's low 3 bits
+	const int v = src(rt, S3);
+	li(R0, -1);
+	if (op >> 26 == 0x2c) {                  // SDL
+		li(R0, 56);
+		subf(S11, S11, R0);
+		li(R0, -1);
+		X(v, S3, S11, 539);                  // srd: the register's bytes
+		X(R0, R0, S11, 539);                 // the mask of what it changes
+	} else {                                 // SDR
+		X(v, S3, S11, 27);                   // sld
+		X(R0, R0, S11, 27);
+	}
+	X(S4, S4, R0, 60);                       // andc
+	or_(S4, S4, S3);
+	stwbrx(S4, 0, S12);
+	srdi(S4, S4, 32);
+	addi(R0, S12, 4);
+	stwbrx(S4, 0, R0);
 	add_stub(slow, ST_OP, dl ? 1 : 0, 0, pc, op, g.p);
 }
 
@@ -845,6 +909,7 @@ static void gen_op(uint32_t op, uint32_t pc, bool dl)
 	case 0x25: gen_load(L_U16, 2, rt, rs, imm, pc, dl); return;
 	case 0x27: gen_load(L_U32, 4, rt, rs, imm, pc, dl); return;
 	case 0x37: gen_load(L_U64, 8, rt, rs, imm, pc, dl); return;
+	case 0x2c: case 0x2d: gen_sdlr(op, rt, rs, imm, pc, dl); return;
 	case 0x28: gen_store(1, rt, rs, imm, pc, dl); return;
 	case 0x29: gen_store(2, rt, rs, imm, pc, dl); return;
 	case 0x2b: gen_store(4, rt, rs, imm, pc, dl); return;
@@ -965,6 +1030,29 @@ static int find_half(int i, int body, uint32_t pc, int kind, uint32_t br, uint32
 		if (w < 0 || (unsigned)w == rs) return -1;
 	}
 	return -1;
+}
+
+// "lui r,0xb000; lh r,256(r); addiu d,d,2; bne d,e,back; sh r,-2(d)", the game reading a sector a word at a time, each word through
+// the helpers: most of the words as one copy, then the loop as it is for the rest.
+static void gen_disk_loop(uint32_t pc)
+{
+	if (!jit_bulk || jit_verify) return;
+	const uint32_t w0 = guest_word(pc), w1 = guest_word(pc + 4), w2 = guest_word(pc + 8), w3 = guest_word(pc + 12), w4 = guest_word(pc + 16);
+	const unsigned r = (w0 >> 16) & 31, d = (w2 >> 16) & 31, e = (w3 >> 16) & 31;
+	if (w0 >> 26 != 0x0f || (w0 & 0xffff) != 0xb000) return;
+	if (w1 != (0x21u << 26 | r << 21 | r << 16 | 0x100)) return;
+	if (w2 != (0x09u << 26 | d << 21 | d << 16 | 2)) return;
+	if (w3 != (0x05u << 26 | d << 21 | e << 16 | 0xfffc)) return;
+	if (w4 != (0x29u << 26 | d << 21 | r << 16 | 0xfffe)) return;
+	if (!r || !d || !e || r == d || r == e || d == e || pin[d] < 0 || pin[e] < 0) return;
+	clrldi32(S3, pin[d]);
+	clrldi32(S4, pin[e]);
+	b_to(g.t_bulk, 1);
+	add(S4, S3, S3);
+	add(pin[d], pin[d], S4);
+	add(S11, S4, S4);                        // five instructions a word
+	add(S11, S11, S3);
+	add(RCYC, RCYC, S11);
 }
 
 // ---- blocks ----
@@ -1119,6 +1207,7 @@ static void *compile(uint32_t pc)
 			br_pc = pc + 4u * (uint32_t)n;
 		}
 	}
+	gen_disk_loop(pc);
 	int count = kind == K_NONE ? n : (kind == K_ERET ? n : n + 1);
 	addi(RCYC, RCYC, count);
 
@@ -1327,6 +1416,78 @@ void jit_init(void)
 		(unsigned)((char *)g.p - (char *)g.pool), jit_chain, jit_verify);
 	jit_enabled = bytes != 0;
 }
+
+#ifdef KI_TEST
+// What the verifier can't reach (its stores go through the helper) or the games didn't run: one instruction at a time, random
+// values, every alignment, translated and interpreted from the same state.
+void jit_selftest(void)
+{
+	enum { CODE = 0x88700000u, DATA = 0x88780000u, DATA_BYTES = 64 };
+	static const struct { const char *name; uint32_t op; } mem_ops[] = {
+		{ "sdl", 0x2cu << 26 }, { "sdr", 0x2du << 26 }, { "ldl", 0x1au << 26 }, { "ldr", 0x1bu << 26 },
+	};
+	static const struct { const char *name; uint32_t f; } mul_ops[] = {
+		{ "div", 0x1a }, { "divu", 0x1b }, { "dmult", 0x1c }, { "dmultu", 0x1d }, { "ddiv", 0x1e }, { "ddivu", 0x1f },
+	};
+	// Pinned and not: t0 and a0 are, s4 and s5 aren't.
+	static const uint8_t regs[][2] = { { 4, 5 }, { 20, 5 }, { 4, 21 }, { 20, 21 } };
+	uint64_t x = 0x9e3779b97f4a7c15ull;
+	uint32_t at = CODE;
+	int compared = 0, different = 0;
+	static cpu_t s0, sj;
+	static uint8_t mem0[DATA_BYTES], memj[DATA_BYTES];
+	uint8_t *data = mem_ptr(DATA & 0x1fffffffu);
+	for (int round = 0; round < 2000; round++) {
+		#define RND() (x ^= x << 13, x ^= x >> 7, x ^= x << 17, x)
+		const int kind = round % 10, rp = (round / 10) % 4;
+		const unsigned rt = regs[rp][0], rs = regs[rp][1];
+		uint32_t op;
+		const char *name;
+		if (kind < 4) {
+			name = mem_ops[kind].name;
+			op = mem_ops[kind].op | rs << 21 | rt << 16 | (uint32_t)(RND() & 7);
+		} else {
+			name = mul_ops[kind - 4].name;
+			op = rt << 21 | rs << 16 | mul_ops[kind - 4].f;
+		}
+		const uint32_t words[4] = { op, 2u << 26 | (((at + 16) >> 2) & 0x3ffffff), 0, 0 };
+		uint8_t *code_at = mem_ptr(at & 0x1fffffffu);
+		for (int i = 0; i < 4; i++) { const uint32_t w = le32(words[i]); memcpy(code_at + 4 * i, &w, 4); }
+		for (int i = 1; i < 32; i++) cpu.r[i] = RND();
+		if (kind < 4) cpu.r[rs] = (uint64_t)(int64_t)(int32_t)(DATA + 16 + (uint32_t)(RND() & 15));
+		else {
+			// Ordinary values as well, and what the division leaves to the interpreter.
+			const unsigned how = (unsigned)RND() & 7;
+			if (how == 0) cpu.r[rs] = 0;
+			if (how == 1) cpu.r[rs] = ~0ull;
+			if (how == 2) { cpu.r[rt] = 1ull << 63; cpu.r[rs] = ~0ull; }
+			if (how == 3) { cpu.r[rt] = (uint64_t)(int64_t)INT32_MIN; cpu.r[rs] = ~0ull; }
+			if (how == 4) { cpu.r[rt] = (uint64_t)(int64_t)(int32_t)RND(); cpu.r[rs] = (uint64_t)(int64_t)(int32_t)RND(); }
+		}
+		for (int i = 0; i < DATA_BYTES; i++) data[i] = (uint8_t)RND();
+		cpu.pc = at; cpu.npc = at + 4; cpu.next_delay = false; cpu.in_delay = false; cpu.cycles = 0;
+		cpu_exc = false; rec_deadline = 0; irq_dirty = false;   // or the helper would stop the block early, as it may
+		s0 = cpu;
+		memcpy(mem0, data, DATA_BYTES);
+		void *code = jit_lookup(at);
+		g.enter(code);
+		sj = cpu;
+		memcpy(memj, data, DATA_BYTES);
+		cpu = s0;
+		memcpy(data, mem0, DATA_BYTES);
+		cpu_interp_replay(sj.cycles);
+		bool bad = memcmp(memj, data, DATA_BYTES) != 0 || cpu.hi != sj.hi || cpu.lo != sj.lo || cpu.pc != sj.pc;
+		for (int i = 1; i < 32; i++) if (cpu.r[i] != sj.r[i]) bad = true;
+		compared++;
+		if (bad && ++different <= 20)
+			printf("selftest DIFFERENT %s rt %u rs %u: rt jit %016llx interp %016llx hi %016llx %016llx lo %016llx %016llx pc %08x %08x\n", name, rt, rs,
+				(unsigned long long)sj.r[rt], (unsigned long long)cpu.r[rt], (unsigned long long)sj.hi, (unsigned long long)cpu.hi,
+				(unsigned long long)sj.lo, (unsigned long long)cpu.lo, (unsigned)sj.pc, (unsigned)cpu.pc);
+		at += 16;
+	}
+	printf("selftest: %d compared, %d different\n", compared, different);
+}
+#endif
 
 // ---- the verifier: each block run translated, its state and stores set aside, then interpreted from the same start ----
 enum { LOG_MAX = 256 };

@@ -273,6 +273,144 @@ void   sound_thread_run(volatile bool *stop);
 double sound_rate_now(void);           // the rate without waiting for the board
 #endif
 ''')
+# the disk on a core of its own: blocks read and unpacked ahead of a sequential read, the same bytes as ever. The game's thread
+# only takes them, or waits for one
+sub("src/ide.c", '''static const uint8_t *image_block(uint64_t blk)
+{
+    int slot = (int)(blk % CACHE_SLOTS);
+    if (cache[slot].at == blk) return cache[slot].data;
+''', '''#ifdef KI_XBOX
+#define PF_SLOTS 64
+#define PF_AHEAD 32
+#define PF_SPIN() __asm__ volatile("or 31,31,31")
+enum { PF_FREE, PF_ASKED, PF_READY };
+static struct { volatile uint64_t at; volatile int state; uint8_t *data; } pf[PF_SLOTS];
+static uint8_t pf_queue[128];
+static volatile uint32_t pf_w, pf_r;
+static uint64_t pf_last = ~0ull;
+static bool ide_async;
+uint64_t ide_wait_ticks;
+
+static void fetch_block(uint64_t blk, uint8_t *b)
+{
+    memset(b, 0, block_bytes);                  // unreadable: zeros
+    if (chd) chd_read(chd, (uint32_t)blk, b);
+    else if (fseek64(raw, (long long)(blk * block_bytes), SEEK_SET) == 0 && fread(b, 1, block_bytes, raw) > 0) {}
+}
+
+static void pf_ask(uint64_t blk)
+{
+    const int i = (int)(blk % PF_SLOTS);
+    while (pf[i].state == PF_ASKED) PF_SPIN();
+    pf[i].at = blk;
+    __asm__ volatile("lwsync");
+    pf[i].state = PF_ASKED;
+    pf_queue[pf_w % sizeof pf_queue] = (uint8_t)i;
+    __asm__ volatile("lwsync");
+    pf_w = pf_w + 1;
+}
+
+// The block into the cache's slot, by swapping buffers with the thread's.
+static void pf_take(int slot, uint64_t blk)
+{
+    const int i = (int)(blk % PF_SLOTS);
+    const uint64_t t0 = __builtin_ppc_get_timebase();
+    if (pf[i].at != blk || pf[i].state == PF_FREE) pf_ask(blk);
+    while (pf[i].state != PF_READY) PF_SPIN();
+    __asm__ volatile("lwsync");
+    uint8_t *b = cache[slot].data;
+    cache[slot].data = pf[i].data;
+    cache[slot].at = blk;
+    pf[i].data = b;
+    pf[i].at = ~0ull;
+    pf[i].state = PF_FREE;
+    ide_wait_ticks += __builtin_ppc_get_timebase() - t0;
+    if (blk == pf_last + 1)
+        for (uint64_t next = blk + 1; next <= blk + PF_AHEAD && next * block_bytes < d.size; next++) {
+            const int k = (int)(next % PF_SLOTS);
+            if (pf[k].at == next || cache[next % CACHE_SLOTS].at == next || pf[k].state == PF_ASKED) continue;
+            pf_ask(next);
+        }
+    pf_last = blk;
+}
+
+bool ide_async_begin(void)
+{
+    for (int i = 0; i < PF_SLOTS; i++) {
+        pf[i].at = ~0ull;
+        pf[i].state = PF_FREE;
+        pf[i].data = malloc(block_bytes);
+        if (!pf[i].data) return false;
+    }
+    ide_async = true;
+    return true;
+}
+void ide_async_end(void) { ide_async = false; }
+bool ide_is_async(void) { return ide_async; }
+uint32_t ide_block_size(void) { return block_bytes; }
+
+void ide_thread_run(volatile bool *stop)
+{
+    for (;;) {
+        const uint32_t r = pf_r;
+        if (r == pf_w) {
+            if (*stop) return;
+            PF_SPIN();
+            continue;
+        }
+        __asm__ volatile("lwsync");
+        const int i = pf_queue[r % sizeof pf_queue];
+        fetch_block(pf[i].at, pf[i].data);
+        __asm__ volatile("lwsync");
+        pf[i].state = PF_READY;
+        pf_r = r + 1;
+    }
+}
+#endif
+
+static const uint8_t *image_block(uint64_t blk)
+{
+    int slot = (int)(blk % CACHE_SLOTS);
+    if (cache[slot].at == blk) return cache[slot].data;
+#ifdef KI_XBOX
+    if (ide_async) { pf_take(slot, blk); return cache[slot].data; }
+#endif
+''')
+sub("src/ide.c", '''void ide_tick(int cycles)
+{
+''', '''#ifdef KI_XBOX
+// Words of the sector being read straight to dst, in the guest's order, as the data port would give them one by one. Up to
+// max_words, but never the last of the sector or of those asked for: that one goes through the port, and does what ending does.
+int ide_read_bulk(uint8_t *dst, int max_words)
+{
+    if (!d.reading || !(d.status & ST_DRQ)) return 0;
+    int n = 256 - d.buf_pos;
+    if (n > max_words) n = max_words;
+    n--;
+    if (n <= 0) return 0;
+    memcpy(dst, &d.buf[d.buf_pos], (size_t)n * 2);
+    d.buf_pos += n;
+    return n;
+}
+#endif
+
+void ide_tick(int cycles)
+{
+''')
+_p = os.path.join(U, "src/ide.h")
+_s = open(_p, encoding="utf-8", newline="").read()
+if "ide_read_bulk" not in _s:
+    open(_p, "w", encoding="utf-8", newline="").write(_s + '''
+#ifdef KI_XBOX
+int  ide_read_bulk(uint8_t *dst, int max_words);
+bool ide_async_begin(void);            // from now on another thread reads, in ide_thread_run
+void ide_async_end(void);
+bool ide_is_async(void);
+uint32_t ide_block_size(void);
+void ide_thread_run(volatile bool *stop);
+extern uint64_t ide_wait_ticks;        // timebase ticks the game's thread waited for blocks
+#endif
+''')
 # the PC build reports the hash the console's is compared with
 sub("src/main.c", '''            sound_acc %= 10;
             remaining -= slice;

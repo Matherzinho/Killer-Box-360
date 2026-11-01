@@ -528,6 +528,15 @@ static const game_t *choose_game(bool have[2])
 
 static uint8_t rom_buf[ROM_SIZE];
 
+// The disk's reading and unpacking on a core of its own.
+static volatile bool ide_stop;
+static uint32_t ide_thread(void *unused)
+{
+	(void)unused;
+	ide_thread_run(&ide_stop);
+	return 0;
+}
+
 // The sound board on a core of its own.
 static volatile bool dsp_stop;
 static uint32_t dsp_thread(void *unused)
@@ -593,6 +602,7 @@ int main(void)
 	const int use_jit = screen && flag_file("ki_interp.txt", 0) == 0;
 	jit_verify = flag_file("ki_verify.txt", 0) != 0;
 	jit_chain = screen && flag_file("ki_nochain.txt", 0) == 0;
+	jit_bulk = flag_file("ki_nobulk.txt", 0) == 0;
 	if (use_jit) jit_init();
 	slice_cycles = use_jit && !jit_verify && flag_file("ki_slice256.txt", 0) == 0 ? 1024 : 256;
 	cpu_reset();
@@ -612,11 +622,16 @@ int main(void)
 		if (!NT_SUCCESS(xsdk_thread_create_on(&dsp_h, 0, dsp_thread, NULL, 4))) sound_async = false;
 	}
 	xsdk_log_write("ki360: sound board %s", sound_async ? "on its own core" : "on the game's thread");
+	HANDLE ide_h = 0;
+	if (flag_file("ki_idesync.txt", 0) == 0 && ide_async_begin() &&
+		!NT_SUCCESS(xsdk_thread_create_on(&ide_h, 0, ide_thread, NULL, 1))) ide_async_end();
+	xsdk_log_write("ki360: disk %s, blocks of %u bytes, copies of the data port %s", ide_is_async() ? "on its own core" : "on the game's thread",
+		(unsigned)ide_block_size(), jit_bulk ? "on" : "off");
 	HANDLE audio_h = 0;
 	if (NT_SUCCESS(xsdk_audio_open(0))) xsdk_thread_create_on(&audio_h, 0, audio_thread, NULL, 5);
 
 	uint32_t frame = 0;
-	uint64_t run_t = 0, upload_t = 0, audio_t = 0, last_report = ticks(), flush_t = 0, show_t = 0, dsp_last = 0;
+	uint64_t run_t = 0, upload_t = 0, audio_t = 0, last_report = ticks(), flush_t = 0, show_t = 0, dsp_last = 0, disk_last = 0, run_longest = 0;
 	uint32_t credit_frames = 480, exit_hold = 0, last_b = 0;
 	jit_stats_t last = jit_stats;
 	for (;;) {
@@ -641,7 +656,9 @@ int main(void)
 		}
 		const uint64_t t0 = ticks();
 		run_frame();
-		run_t += ticks() - t0;
+		const uint64_t run_now = ticks() - t0;
+		run_t += run_now;
+		if (run_now > run_longest) run_longest = run_now;
 		const uint64_t t1 = ticks();
 		feed_audio();
 		audio_t += ticks() - t1;
@@ -674,6 +691,10 @@ int main(void)
 				(unsigned)ps_st.missed, (unsigned)audio_underruns);
 			dsp_last = sound_busy;
 			show_t = 0;
+			xsdk_log_write("ki360: longest emulation of a frame %.2f ms, waiting for the disk %.2f ms a frame, disk words copied %llu",
+				(double)run_longest / TICKS_MS, (double)(ide_wait_ticks - disk_last) / TICKS_MS / 600, (unsigned long long)jit_stats.disk_words);
+			disk_last = ide_wait_ticks;
+			run_longest = 0;
 			xsdk_log_write("ki360: jit blocks %llu, %llu KB, flushes %llu, enters %llu, slow loads %llu, slow stores %llu, interpreted ops %llu (%.0f, %.0f, %.0f a frame)",
 				(unsigned long long)jit_stats.blocks, (unsigned long long)(jit_stats.code_bytes >> 10), (unsigned long long)jit_stats.flushes,
 				(unsigned long long)jit_stats.enters, (unsigned long long)jit_stats.slow_loads, (unsigned long long)jit_stats.slow_stores,
@@ -700,6 +721,7 @@ int main(void)
 	if (!nosave) ide_flush();
 	audio_stop = true;
 	dsp_stop = true;
+	ide_stop = true;
 	xsdk_log_write("ki360: leaving at frame %u", (unsigned)frame);
 	return 0;
 }

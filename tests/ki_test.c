@@ -111,6 +111,8 @@ static void run_frame(void)
 	}
 }
 
+static volatile bool ide_stop;
+static void *ide_thread(void *unused) { (void)unused; ide_thread_run(&ide_stop); return NULL; }
 static volatile bool dsp_stop;
 static void *dsp_thread(void *unused) { (void)unused; sound_thread_run(&dsp_stop); return NULL; }
 
@@ -122,7 +124,7 @@ int main(int argc, char **argv)
 	const bool ki1 = !strcmp(argv[1], "ki1");
 	run_dir = argv[2];
 	const int frames = atoi(argv[4]);
-	bool verify = false, interp = false, nochain = false, async = false;
+	bool verify = false, interp = false, nochain = false, async = false, selftest = false;
 	int slice = 0;
 	int dump_every = 0;
 	const char *dump_dir = ".";
@@ -131,6 +133,8 @@ int main(int argc, char **argv)
 		if (!strcmp(argv[i], "interp")) interp = true;
 		if (!strcmp(argv[i], "nochain")) nochain = true;
 		if (!strcmp(argv[i], "async")) async = true;
+		if (!strcmp(argv[i], "nobulk")) jit_bulk = false;
+		if (!strcmp(argv[i], "selftest")) selftest = true;
 		if (!strncmp(argv[i], "slice=", 6)) slice = atoi(argv[i] + 6);
 		if (!strncmp(argv[i], "dump=", 5)) { dump_every = atoi(argv[i] + 5); dump_dir = argv[i + 1]; i++; }
 	}
@@ -147,10 +151,16 @@ int main(int argc, char **argv)
 	cpu_reset();
 	rec_init();
 	load_script(argv[5]);
+	if (selftest) {
+		extern void jit_selftest(void);
+		jit_selftest();
+		return 0;
+	}
 	if (async) {
-		pthread_t t;
+		pthread_t t, u;
 		sound_async = true;
 		pthread_create(&t, NULL, dsp_thread, NULL);
+		if (ide_async_begin()) pthread_create(&u, NULL, ide_thread, NULL);
 	}
 	const uint64_t start = (uint64_t)clock();
 	for (int f = 1; f <= frames; f++) {
@@ -180,9 +190,9 @@ int main(int argc, char **argv)
 			}
 		}
 		if (f % 200 == 0)
-			printf("stats %d: %.1f s, blocks %llu, %llu KB, flushes %llu, enters %llu, slow loads %llu, slow stores %llu, ops %llu, verified %llu, skipped %llu, mismatches %llu\n",
+			printf("stats %d: %.1f s, blocks %llu, %llu KB, flushes %llu, enters %llu, slow loads %llu, slow stores %llu, disk words %llu, ops %llu, verified %llu, skipped %llu, mismatches %llu\n",
 				f, (double)((uint64_t)clock() - start) / CLOCKS_PER_SEC, (unsigned long long)jit_stats.blocks, (unsigned long long)(jit_stats.code_bytes >> 10), (unsigned long long)jit_stats.flushes,
-				(unsigned long long)jit_stats.enters, (unsigned long long)jit_stats.slow_loads, (unsigned long long)jit_stats.slow_stores, (unsigned long long)jit_stats.ops,
+				(unsigned long long)jit_stats.enters, (unsigned long long)jit_stats.slow_loads, (unsigned long long)jit_stats.slow_stores, (unsigned long long)jit_stats.disk_words, (unsigned long long)jit_stats.ops,
 				(unsigned long long)jit_stats.verified, (unsigned long long)jit_stats.skipped, (unsigned long long)jit_stats.mismatches);
 	}
 	char ops[512] = "";

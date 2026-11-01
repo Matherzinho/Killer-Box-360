@@ -3,6 +3,11 @@
 Killer Instinct and Killer Instinct 2 for the Xbox 360, from the player's files, on UltraCombo's machine (commit in
 `patches/base-commit.txt`) with `src/jit.c`, a MIPS III to PowerPC translator that runs on the console, in xsdk's `.jit` pool.
 
+## Test 4 (2026-11-01): test 3 and a picture menu; never run on the console
+
+`ki_menu.bin` beside the `.xex`, from `tools/make_menu.py`, the player's own; the text menu without it. Each choice captured on Xenia
+(`ki_menutest.txt`), the right cabinet lit. Not established: the pad in the menu, opening a game from it. The emulation hasn't changed.
+
 ## Test 3 (2026-11-01): the console's log from test 2, answered; never run on the console
 
 Test 2 ran on the console, KI2 only in its log: 60 fps in the fights, with 3 to 9 ms a frame to spare. It fell to 51-53 fps while
@@ -75,7 +80,7 @@ From the fights: 60M guest instructions a second at most; helpers a frame ~2,000
 
 - `tests/ki_test.c`, built by `tests/build.sh`: `qemu-ppc64 ki_test ki2 RUN_DIR DISK FRAMES SCRIPT [verify] [nochain] [async] [nobulk] [selftest] [slice=N] [dump=N DIR]`.
 - Flag files beside the .xex: `ki_interp.txt` (no translator), `ki_game.txt` (1 or 2), `ki_script.txt`, `ki_hash.txt` (frame to stop at,
-  hash every 20), `ki_dump.txt` (frames between PPMs, `cache:`), `ki_nosave.txt`, `ki_dsw.txt`, `ki_nochain.txt`, `ki_verify.txt`, `ki_stop.txt`, `ki_dspsync.txt` (DSP on the game's thread), `ki_idesync.txt` (disk too), `ki_nobulk.txt` (no copy of the data port), `ki_filter.txt`
+  hash every 20), `ki_dump.txt` (frames between PPMs, `cache:`), `ki_nosave.txt`, `ki_dsw.txt`, `ki_nochain.txt`, `ki_verify.txt`, `ki_stop.txt`, `ki_dspsync.txt` (DSP on the game's thread), `ki_idesync.txt` (disk too), `ki_nobulk.txt` (no copy of the data port), `ki_menutest.txt` (1 or 2: capture the menu), `ki_filter.txt`
   (0 to 2), `ki_wide.txt`.
 
 ## Not done

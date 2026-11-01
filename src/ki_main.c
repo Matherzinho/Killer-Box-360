@@ -501,6 +501,107 @@ static void dump_gpu_frame(int frame)
 }
 
 // ---- choosing a game ----
+// The picture menu: ki_menu.bin beside the .xex, 1280x720 of RGB bytes, from tools/make_menu.py, the player's own and never in the
+// .xex. Without it, the menu in text. One texture for each choice, the chosen cabinet brighter, the other darker.
+enum { MENU_W = 1280, MENU_H = 720, MENU_EDGE = 24, MENU_BRIGHT = 290, MENU_DIM = 80 };
+static const struct { int x0, x1, y0, y1; } menu_cabinet[2] = { { 150, 600, 95, 680 }, { 705, 1125, 95, 680 } };
+
+// How far inside a span, from 0 at its edge to 256 past MENU_EDGE.
+static int menu_ramp(int at, int from, int to)
+{
+	int d = at - from < to - at ? at - from : to - at;
+	if (d <= 0) return 0;
+	return d >= MENU_EDGE ? 256 : d * 256 / MENU_EDGE;
+}
+
+static void menu_fill(XsdkTexture *tex, const uint8_t *rgb, int chosen)
+{
+	const int other = 1 - chosen;
+	for (int y = 0; y < MENU_H; y++) {
+		volatile uint32_t *dst = tex->texels + (uint32_t)y * tex->pitch;
+		const int ry_c = menu_ramp(y, menu_cabinet[chosen].y0, menu_cabinet[chosen].y1);
+		const int ry_o = menu_ramp(y, menu_cabinet[other].y0, menu_cabinet[other].y1);
+		for (int x = 0; x < MENU_W; x++, rgb += 3) {
+			const int c = menu_ramp(x, menu_cabinet[chosen].x0, menu_cabinet[chosen].x1) * ry_c >> 8;
+			const int o = menu_ramp(x, menu_cabinet[other].x0, menu_cabinet[other].x1) * ry_o >> 8;
+			const int k = 256 + ((MENU_BRIGHT - 256) * c >> 8) + ((MENU_DIM - 256) * o >> 8);
+			int r = rgb[0] * k >> 8, g = rgb[1] * k >> 8, b = rgb[2] * k >> 8;
+			if (r > 255) r = 255;
+			if (g > 255) g = 255;
+			if (b > 255) b = 255;
+			dst[x] = 0xff000000u | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
+		}
+	}
+	__asm__ volatile("sync");
+	xsdk_gpu_invalidate(tex->address, tex->size_bytes);
+}
+
+static void menu_draw(XsdkTexture *tex)
+{
+	uint32_t address = offscreen.address;
+	if (!have_offscreen && !NT_SUCCESS(xsdk_present_begin(&address, 5000))) return;
+	xsdk_gpu_set_target(present_w, present_h);
+	xsdk_gpu_set_shaders(&vs, &ps);
+	xsdk_built_shader_set_literals(&blit_vert);
+	xsdk_built_shader_set_literals(&blit_frag);
+	xsdk_gpu_set_vertices(0, xsdk_gpu_address(quad) + QUAD_FLOATS * QUAD_VERTS * 4, QUAD_FLOATS * QUAD_VERTS * 4);
+	xsdk_gpu_set_texture(BLIT_FRAG_SAMPLER_0_0, tex, &sampler_near);
+	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTS);
+	xsdk_text_draw(390, 8, 1, 0xffffffff, "Port feito por Matherzin, baseado no UltraCombo");
+	xsdk_gpu_resolve(address, present_w, present_h, 0xff000000);
+	if (!have_offscreen) xsdk_present_end();
+}
+
+// 0 or 1, the game chosen; -1 to leave; -2 if there's no picture to show.
+static int menu_picture(void)
+{
+	FILE *f = fopen("game:\\ki_menu.bin", "rb");
+	if (!f) return -2;
+	const size_t bytes = MENU_W * MENU_H * 3;
+	uint8_t *rgb = malloc(bytes);
+	const bool read_ok = rgb && fread(rgb, 1, bytes, f) == bytes;
+	fclose(f);
+	static XsdkTexture tex[2];
+	if (!read_ok || !NT_SUCCESS(xsdk_texture_create(&tex[0], XSDK_FORMAT_A8R8G8B8, MENU_W, MENU_H, 1, false)) ||
+		!NT_SUCCESS(xsdk_texture_create(&tex[1], XSDK_FORMAT_A8R8G8B8, MENU_W, MENU_H, 1, false))) {
+		xsdk_log_write("ki360: ki_menu.bin can't be used: it must be %u bytes", (unsigned)bytes);
+		free(rgb);
+		return -2;
+	}
+	menu_fill(&tex[0], rgb, 0);
+	menu_fill(&tex[1], rgb, 1);
+	free(rgb);
+	const int test = flag_file("ki_menutest.txt", 0);
+	int chosen = test == 2 ? 1 : 0, result = -3;
+	bool released = false;
+	uint32_t last_v = 0, last_b = 0;
+	while (result == -3) {
+		menu_draw(&tex[chosen]);
+		if (test) {
+			dump_gpu_frame(test);
+			result = -1;
+			break;
+		}
+		uint32_t b = 0;
+		const uint32_t v = pad_bits(0, &b);
+		if (!b && !v) released = true;
+		if (released) {
+			if ((v & IN_LEFT) && !(last_v & IN_LEFT)) chosen = 0;
+			if ((v & IN_RIGHT) && !(last_v & IN_RIGHT)) chosen = 1;
+			if ((b & INPUT_GAMEPAD_BACK) && (b & INPUT_GAMEPAD_START)) result = -1;
+			else if ((b & INPUT_GAMEPAD_A) && !(last_b & INPUT_GAMEPAD_A)) result = chosen;
+			else if ((b & INPUT_GAMEPAD_START) && !(last_b & INPUT_GAMEPAD_START)) result = chosen;
+			else if ((b & INPUT_GAMEPAD_B) && !(last_b & INPUT_GAMEPAD_B)) result = -1;
+		}
+		last_v = v;
+		last_b = b;
+	}
+	xsdk_gpu_wait(xsdk_gpu_fence(), 1000);
+	xsdk_texture_free(&tex[0]);
+	xsdk_texture_free(&tex[1]);
+	return result;
+}
+
 static const game_t *choose_game(bool have[2])
 {
 	int forced = flag_file("ki_game.txt", 0);
@@ -509,6 +610,10 @@ static const game_t *choose_game(bool have[2])
 	if (have[0] && !have[1]) return &game_ki1;
 	if (have[1] && !have[0]) return &game_ki2;
 	if (!have_screen) return &game_ki2;
+	const int picked = menu_picture();
+	if (picked == 0) return &game_ki1;
+	if (picked == 1) return &game_ki2;
+	if (picked == -1) return NULL;
 	bool released = false;
 	for (;;) {
 		show_message("Killer Instinct no Xbox 360\n"

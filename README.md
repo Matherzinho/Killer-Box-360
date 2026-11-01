@@ -3,7 +3,7 @@
 Port para Xbox 360 feito por **Matherzin**, baseado no [UltraCombo](https://github.com/thefixinhixon/UltraCombo) (MIT).
 Xbox 360 port by **Matherzin**, based on UltraCombo.
 
-**Estado / Status:** teste 3, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
+**Estado / Status:** teste 4, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
 
 ## Português
 
@@ -31,6 +31,11 @@ Basta um dos dois jogos. Os arquivos são achados pelo CRC, seja qual for o nome
 Analógico ou direcional movem. X, Y e RB são os socos (fraco, médio, forte). A, B e RT são os chutes. Start começa,
 Back coloca crédito. LB + Back troca o filtro (nítido, suavizado, bicúbico). LB + Start troca 4:3 e tela inteira esticada.
 Segure Back + Start por 1 segundo para sair.
+
+### Menu com imagem
+
+Com os dois jogos na pasta, abre um menu em texto. Para um menu com imagem, gere um `ki_menu.bin` com `tools/make_menu.py imagem.jpg
+ki_menu.bin` e ponha ao lado do `.xex`. A imagem é sua: ela não entra no repositório nem no `.xex`.
 
 ### Compilar
 
@@ -75,6 +80,11 @@ From your own MAME files, beside the `.xex`: `kinst.zip` and `kinst\kinst.chd` f
 Stick or D-pad to move. X, Y, RB punch (quick, medium, fierce). A, B, RT kick. Start begins, Back adds a credit. LB + Back
 goes through the filters (sharp, smooth, bicubic). LB + Start swaps 4:3 and stretched full screen. Hold Back + Start for a
 second to quit.
+
+### Picture menu
+
+With both games in the folder, a text menu opens. For a picture menu, make a `ki_menu.bin` with `tools/make_menu.py image.jpg
+ki_menu.bin` and put it beside the `.xex`. The picture is yours: it goes neither into the repository nor into the `.xex`.
 
 ### Building
 

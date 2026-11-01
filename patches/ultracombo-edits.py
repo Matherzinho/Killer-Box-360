@@ -411,6 +411,16 @@ void ide_thread_run(volatile bool *stop);
 extern uint64_t ide_wait_ticks;        // timebase ticks the game's thread waited for blocks
 #endif
 ''')
+# the settings on disk are the guest's little-endian words, whatever the host
+sub("src/adjust.c", '''static uint32_t get32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); ide_dirty[(p - ide_tracked()) >> 12] = 1; }
+''', '''static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+    ide_dirty[(p - ide_tracked()) >> 12] = 1;
+}
+''')
 # the PC build reports the hash the console's is compared with
 sub("src/main.c", '''            sound_acc %= 10;
             remaining -= slice;

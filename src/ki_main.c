@@ -24,6 +24,7 @@
 #include "xsdk/text.h"
 #include "xsdk/texture.h"
 #include "xsdk/thread.h"
+#include "xsdk/xam.h"
 
 #define MINIZ_NO_STDIO
 #define MINIZ_NO_TIME
@@ -69,7 +70,7 @@ static const char *const names_difficulty[] = { "N\xc3\xa3o mudar", "Muito f\xc3
 static const char *const names_blood[] = { "Nenhum", "Pouco", "M\xc3\xa9""dio", "Muito" };
 static const char *const names_blood_colour[] = { "Vermelho", "Branco" };
 static const char *const names_coins[] = { "Jogo livre", "Com fichas (Back)" };
-static const char *const names_filter[] = { "Pixels", "Bilinear", "Catmull-Rom", "Scale3x" };
+static const char *const names_filter[] = { "Bilinear n\xc3\xadtido", "Pixels n\xc3\xadtidos", "Bilinear comum", "Catmull-Rom", "Scale3x" };
 static const char *const names_wide[] = { "4:3", "16:9" };
 static const char *const names_lines[] = { "N\xc3\xa3o", "Leves", "M\xc3\xa9""dias", "Fortes", "CRT" };
 static const char *const names_layout[] = { "X Y RB / A B RT", "A B RT / X Y RB", "X Y LT / A B RT" };
@@ -82,7 +83,7 @@ static const struct { const char *key, *label; int start, count; const char *con
 	[O_COINS] = { "fichas", "Cr\xc3\xa9""ditos", 0, 2, names_coins },
 	[O_DEMO_SOUND] = { "som_demo", "Som na demonstra\xc3\xa7\xc3\xa3o", 1, 2, names_yes_no },
 	[O_TRAINING] = { "treino", "Treino: vida volta, tempo para", 0, 2, names_yes_no },
-	[O_FILTER] = { "filtro", "Filtro da imagem", 0, 4, names_filter },
+	[O_FILTER] = { "filtro_imagem", "Filtro da imagem", 0, 5, names_filter },
 	[O_WIDE] = { "proporcao", "Propor\xc3\xa7\xc3\xa3o", 0, 2, names_wide },
 	[O_LINES] = { "scanlines", "Scanlines", 0, 5, names_lines },
 	[O_FPS] = { "fps", "Mostrar FPS", 0, 2, names_yes_no },
@@ -376,17 +377,13 @@ static void feed_audio(bool discard)
 enum { SCREEN_TEXTURES = 3 };
 static XsdkTexture screen_tex[SCREEN_TEXTURES];
 static XsdkSamplerState sampler_near, sampler_soft;
-static XsdkShader vs, ps, ps_cubic, ps_scale3x;
+static XsdkShader vs, ps, ps_sharp, ps_cubic, ps_scale3x;
 static volatile uint32_t *quad;
 static uint32_t present_w, present_h;
 static bool have_screen, wide;
-// The picture's filter, LB + Back: whole pixels, bilinear, Catmull-Rom, Scale3x.
-enum { FILTER_NEAREST, FILTER_SOFT, FILTER_CUBIC, FILTER_SCALE3X, FILTERS };
+// The picture's filter.
+enum { FILTER_SHARP, FILTER_NEAREST, FILTER_SOFT, FILTER_CUBIC, FILTER_SCALE3X, FILTERS };
 static int filter;
-// Scanlines, LB + X: a 1280x720 texture the frame is multiplied by, whichever the filter. Each game line is 3 rows at 720.
-static XsdkTexture lines_tex;
-static bool have_lines_tex;
-static XsdkBlendState blend_multiply;
 static char fps_text[16];
 static XsdkTexture offscreen;
 static bool have_offscreen;
@@ -414,6 +411,7 @@ static bool video_open(void)
 	}
 	st = xsdk_shader_load(&vs, blit_vert.container, blit_vert.container_bytes);
 	if (NT_SUCCESS(st)) st = xsdk_shader_load(&ps, blit_frag.container, blit_frag.container_bytes);
+	if (NT_SUCCESS(st)) st = xsdk_shader_load(&ps_sharp, blit_sharp_frag.container, blit_sharp_frag.container_bytes);
 	if (NT_SUCCESS(st)) st = xsdk_shader_load(&ps_cubic, blit_cubic_frag.container, blit_cubic_frag.container_bytes);
 	if (NT_SUCCESS(st)) st = xsdk_shader_load(&ps_scale3x, blit_scale3x_frag.container, blit_scale3x_frag.container_bytes);
 	if (NT_SUCCESS(st))
@@ -431,9 +429,6 @@ static bool video_open(void)
 	xsdk_texture_sampler_state(&sampler_near, &s);
 	s.mag_filter = s.min_filter = XSDK_FILTER_LINEAR;
 	xsdk_texture_sampler_state(&sampler_soft, &s);
-	const XsdkBlend multiply = { .color_source = XSDK_BLEND_ZERO, .color_dest = XSDK_BLEND_SRC_COLOR, .color_op = XSDK_BLEND_OP_ADD,
-		.alpha_source = XSDK_BLEND_ONE, .alpha_dest = XSDK_BLEND_ZERO, .alpha_op = XSDK_BLEND_OP_ADD, .write_mask = XSDK_WRITE_ALL };
-	xsdk_gpu_blend_state(&blend_multiply, &multiply);
 	quad = xsdk_gpu_alloc(2 * QUAD_FLOATS * QUAD_VERTS * 4);
 	if (!quad) return false;
 	// 320x240 three times over is 960x720: whole pixels, centred, black at the sides.
@@ -470,32 +465,6 @@ static void convert_frame(XsdkTexture *tex)
 	__asm__ volatile("sync");
 }
 
-static void lines_prepare(void)
-{
-	if (!opt[O_LINES] || !have_screen) return;
-	if (have_lines_tex) xsdk_gpu_wait(xsdk_gpu_fence(), 200);
-	else if (NT_SUCCESS(xsdk_texture_create(&lines_tex, XSDK_FORMAT_A8R8G8B8, 1280, 720, 1, false))) have_lines_tex = true;
-	else { xsdk_log_write("ki360: no memory for the scanlines"); return; }
-	static const uint8_t dark[5] = { 255, 215, 170, 120, 185 };
-	const uint32_t k = dark[opt[O_LINES]];
-	const bool crt = opt[O_LINES] == 4;
-	for (uint32_t y = 0; y < 720; y++) {
-		volatile uint32_t *dst = lines_tex.texels + y * lines_tex.pitch;
-		const uint32_t row = y % 3 == 2 ? k : 255;
-		for (uint32_t x = 0; x < 1280; x++) {
-			uint32_t r = row, g = row, b = row;
-			if (crt) {
-				if (x % 3 != 0) r = r * 190 / 255;
-				if (x % 3 != 1) g = g * 190 / 255;
-				if (x % 3 != 2) b = b * 190 / 255;
-			}
-			dst[x] = 0xff000000u | r << 16 | g << 8 | b;
-		}
-	}
-	__asm__ volatile("sync");
-	xsdk_gpu_invalidate(lines_tex.address, lines_tex.size_bytes);
-}
-
 static void draw_text_frame(const char *text, uint32_t argb, int x, int y, uint32_t scale)
 {
 	if (have_screen) xsdk_text_draw(x, y, scale, argb, text);
@@ -517,21 +486,22 @@ static void show_frame(uint32_t frame, const char *osd, uint64_t *upload_ticks)
 	xsdk_gpu_invalidate(tex->address, tex->size_bytes);
 	*upload_ticks += ticks() - t0;
 	xsdk_gpu_set_target(present_w, present_h);
-	xsdk_gpu_set_shaders(&vs, filter == FILTER_CUBIC ? &ps_cubic : filter == FILTER_SCALE3X ? &ps_scale3x : &ps);
+	// The lines and the mask, in the shader. Each game line is 3 rows at 720.
+	static const float line_dark[5] = { 0.0f, 0.16f, 0.33f, 0.53f, 0.27f };
+	const float look[4] = { line_dark[opt[O_LINES]], opt[O_LINES] == 4 ? 0.25f : 0.0f, wide ? 1280.0f / 3.0f : 320.0f, 0.0f };
+	const XsdkShader *pixel = &ps;
+	const XsdkBuiltShader *built = &blit_frag;
+	int push = BLIT_FRAG_PUSH, sampler = BLIT_FRAG_SAMPLER_0_0;
+	if (filter == FILTER_SHARP) { pixel = &ps_sharp; built = &blit_sharp_frag; push = BLIT_SHARP_FRAG_PUSH; sampler = BLIT_SHARP_FRAG_SAMPLER_0_0; }
+	if (filter == FILTER_CUBIC) { pixel = &ps_cubic; built = &blit_cubic_frag; push = BLIT_CUBIC_FRAG_PUSH; sampler = BLIT_CUBIC_FRAG_SAMPLER_0_0; }
+	if (filter == FILTER_SCALE3X) { pixel = &ps_scale3x; built = &blit_scale3x_frag; push = BLIT_SCALE3X_FRAG_PUSH; sampler = BLIT_SCALE3X_FRAG_SAMPLER_0_0; }
+	xsdk_gpu_set_shaders(&vs, pixel);
 	xsdk_built_shader_set_literals(&blit_vert);
-	xsdk_built_shader_set_literals(filter == FILTER_CUBIC ? &blit_cubic_frag : filter == FILTER_SCALE3X ? &blit_scale3x_frag : &blit_frag);
+	xsdk_built_shader_set_literals(built);
+	xsdk_gpu_set_pixel_constants((uint32_t)push, look, 1);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(quad) + (wide ? QUAD_FLOATS * QUAD_VERTS * 4 : 0), QUAD_FLOATS * QUAD_VERTS * 4);
-	xsdk_gpu_set_texture(filter == FILTER_CUBIC ? BLIT_CUBIC_FRAG_SAMPLER_0_0 : filter == FILTER_SCALE3X ? BLIT_SCALE3X_FRAG_SAMPLER_0_0 : BLIT_FRAG_SAMPLER_0_0, tex,
-		filter == FILTER_NEAREST || filter == FILTER_SCALE3X ? &sampler_near : &sampler_soft);
+	xsdk_gpu_set_texture(sampler, tex, filter == FILTER_NEAREST || filter == FILTER_SCALE3X ? &sampler_near : &sampler_soft);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTS);
-	if (opt[O_LINES] && have_lines_tex) {
-		xsdk_gpu_set_shaders(&vs, &ps);
-		xsdk_built_shader_set_literals(&blit_frag);
-		xsdk_gpu_set_vertices(0, xsdk_gpu_address(quad) + QUAD_FLOATS * QUAD_VERTS * 4, QUAD_FLOATS * QUAD_VERTS * 4);
-		xsdk_gpu_set_texture(BLIT_FRAG_SAMPLER_0_0, &lines_tex, &sampler_near);
-		xsdk_gpu_set_blend(&blend_multiply);
-		xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTS);
-	}
 	if (osd && *osd) draw_text_frame(osd, 0xffffff00, 170, 40, 1);
 	if (opt[O_FPS]) draw_text_frame(fps_text, 0xff40ff40, 20, 10, 2);
 	xsdk_gpu_resolve(address, present_w, present_h, 0xff000000);
@@ -671,6 +641,8 @@ static bool menu_begin(XsdkTexture *tex, uint32_t *address)
 	xsdk_gpu_set_shaders(&vs, &ps);
 	xsdk_built_shader_set_literals(&blit_vert);
 	xsdk_built_shader_set_literals(&blit_frag);
+	const float no_look[4] = { 0.0f, 0.0f, 320.0f, 0.0f };
+	xsdk_gpu_set_pixel_constants(BLIT_FRAG_PUSH, no_look, 1);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(quad) + QUAD_FLOATS * QUAD_VERTS * 4, QUAD_FLOATS * QUAD_VERTS * 4);
 	xsdk_gpu_set_texture(BLIT_FRAG_SAMPLER_0_0, tex, &sampler_near);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTS);
@@ -732,44 +704,58 @@ static uint32_t menu_read(uint32_t *b)
 	return 0;
 }
 
-static void options_screen(XsdkTexture *back)
+// What the screen in the game comes back with.
+enum { PAUSE_RESUME, PAUSE_OTHER_GAME, PAUSE_QUIT, PAUSE_ACTIONS };
+
+// With in_game, the three actions above the options, and the game stopped behind.
+static int options_screen(XsdkTexture *back, bool in_game)
 {
+	static const char *const actions[PAUSE_ACTIONS] = { "Continuar", "Escolher outro jogo", "Sair do jogo" };
+	const int first = in_game ? PAUSE_ACTIONS : 0, rows = first + OPTIONS;
 	int at = 0;
 	uint32_t last_v = ~0u, last_b = ~0u;
 	for (;;) {
 		uint32_t address;
 		if (menu_begin(back, &address)) {
-			xsdk_text_draw(100, 12, 2, 0xffffffff, "Op\xc3\xa7\xc3\xb5""es");
-			for (int i = 0; i < OPTIONS; i++) {
-				const int y = 58 + i * 40;
-				const uint32_t colour = i == at ? 0xffffff40 : 0xffd0d0d0;
+			if (!in_game) xsdk_text_draw(100, 12, 2, 0xffffffff, "Op\xc3\xa7\xc3\xb5""es");
+			const int top = in_game ? 8 : 58, step_y = in_game ? 36 : 40;
+			for (int i = 0; i < rows; i++) {
+				const int y = top + i * step_y;
+				const uint32_t colour = i == at ? 0xffffff40 : i < first ? 0xffffffff : 0xffd0d0d0;
 				xsdk_text_draw(70, y, 2, colour, i == at ? ">" : " ");
-				xsdk_text_draw(100, y, 2, colour, option_info[i].label);
-				xsdk_text_draw(760, y, 2, colour, option_info[i].names[opt[i]]);
+				xsdk_text_draw(100, y, 2, colour, i < first ? actions[i] : option_info[i - first].label);
+				if (i >= first) xsdk_text_draw(760, y, 2, colour, option_info[i - first].names[opt[i - first]]);
 			}
 			xsdk_text_draw(100, 662, 1, 0xffc0c0c0,
 				"Direcional: escolher e mudar     B: voltar e guardar     X: tudo como vem de f\xc3\xa1""brica\n"
-				"Dificuldade e sangue valem ao abrir o jogo. Em jogo: LB + Back filtro, LB + Start propor\xc3\xa7\xc3\xa3o, LB + X scanlines.");
+				"Dificuldade, sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. O resto, na hora.");
 			menu_end(address);
 		}
 		if (menu_test && menu_keys_done()) {
 			dump_gpu_frame(10 + menu_test);
-			return;
+			return PAUSE_RESUME;
 		}
 		uint32_t b = 0;
 		const uint32_t v = menu_read(&b);
 		if (last_v != ~0u) {
 			const uint32_t pv = v & ~last_v, pb = b & ~last_b;
 			int step = 0;
-			if (pv & IN_UP) at = (at + OPTIONS - 1) % OPTIONS;
-			if (pv & IN_DOWN) at = (at + 1) % OPTIONS;
+			if (pv & IN_UP) at = (at + rows - 1) % rows;
+			if (pv & IN_DOWN) at = (at + 1) % rows;
 			if (pv & IN_LEFT) step = -1;
 			if ((pv & IN_RIGHT) || (pb & INPUT_GAMEPAD_A)) step = 1;
-			if (step) opt[at] = (opt[at] + step + option_info[at].count) % option_info[at].count;
-			if (pb & INPUT_GAMEPAD_X) options_defaults();
-			if (pb & (INPUT_GAMEPAD_B | INPUT_GAMEPAD_BACK)) {
+			if (at < first && (pb & (INPUT_GAMEPAD_A | INPUT_GAMEPAD_START))) {
 				options_save();
-				return;
+				return at;
+			}
+			if (step && at >= first) {
+				const int o = at - first;
+				opt[o] = (opt[o] + step + option_info[o].count) % option_info[o].count;
+			}
+			if (pb & INPUT_GAMEPAD_X) options_defaults();
+			if (pb & (INPUT_GAMEPAD_B | INPUT_GAMEPAD_BACK | (in_game ? INPUT_GAMEPAD_START : 0))) {
+				options_save();
+				return PAUSE_RESUME;
 			}
 		}
 		last_v = v;
@@ -816,7 +802,7 @@ static int menu_picture(const bool have[2])
 			if ((v & IN_LEFT) && !(last_v & IN_LEFT) && have[0]) chosen = 0;
 			if ((v & IN_RIGHT) && !(last_v & IN_RIGHT) && have[1]) chosen = 1;
 			if ((b & INPUT_GAMEPAD_Y) && !(last_b & INPUT_GAMEPAD_Y)) {
-				options_screen(&tex[2]);
+				options_screen(&tex[2], false);
 				released = false;
 				if (test && menu_keys_done()) { result = -1; break; }
 			}
@@ -841,7 +827,6 @@ static const game_t *choose_game(bool have[2])
 	if (forced == 1 && have[0]) return &game_ki1;
 	if (forced == 2 && have[1]) return &game_ki2;
 	if (!have_screen) return have[1] ? &game_ki2 : &game_ki1;
-	menu_input_open();
 	const int picked = menu_picture(have);
 	if (picked == 0) return &game_ki1;
 	if (picked == 1) return &game_ki2;
@@ -861,7 +846,7 @@ static const game_t *choose_game(bool have[2])
 		if (!released) continue;
 		if ((b & INPUT_GAMEPAD_A) && have[0]) return &game_ki1;
 		if ((b & INPUT_GAMEPAD_X) && have[1]) return &game_ki2;
-		if (b & INPUT_GAMEPAD_Y) { options_screen(NULL); released = false; continue; }
+		if (b & INPUT_GAMEPAD_Y) { options_screen(NULL, false); released = false; continue; }
 		if ((b & INPUT_GAMEPAD_BACK) && (b & INPUT_GAMEPAD_START)) return NULL;
 	}
 }
@@ -961,6 +946,7 @@ int main(void)
 		}
 	}
 	options_load();
+	menu_input_open();
 	const game_t *g = choose_game(have);
 	if (!g) return 0;
 	const int gi = g == &game_ki1 ? 0 : 1;
@@ -1006,7 +992,7 @@ int main(void)
 	filter = flag_file("ki_filter.txt", opt[O_FILTER]) % FILTERS;
 	wide = flag_file("ki_wide.txt", opt[O_WIDE]) != 0;
 	opt[O_LINES] = flag_file("ki_lines.txt", opt[O_LINES]) % 5;
-	lines_prepare();
+	const int pause_at = flag_file("ki_pauseat.txt", 0);
 	// Quick start: the boot's first 20 seconds, the only ones the console's log shows it behind, run without waiting for the screen.
 	const uint32_t boot_skip = (uint32_t)flag_file("ki_bootskip.txt", opt[O_FAST_BOOT] && !scripted && !hash_stop && !dump_every ? 1200 : 0);
 	const bool test_training = flag_file("ki_training.txt", 0) != 0;
@@ -1026,35 +1012,45 @@ int main(void)
 
 	uint32_t frame = 0;
 	uint64_t run_t = 0, upload_t = 0, audio_t = 0, last_report = ticks(), flush_t = 0, show_t = 0, dsp_last = 0, disk_last = 0, run_longest = 0;
-	uint32_t credit_frames = 480, exit_hold = 0, last_b = 0;
+	uint32_t credit_frames = 480, start_hold = 0, last_b = 0;
+	bool wait_release = false, other_game = false;
 	const uint64_t boot_began = ticks();
 	uint64_t fps_last = boot_began;
-	const int saved_filter = filter, saved_lines = opt[O_LINES];
-	const bool saved_wide = wide;
 	jit_stats_t last = jit_stats;
 	for (;;) {
 		frame++;
+		bool pause_now = pause_at && (int)frame == pause_at;
 		if (scripted) apply_script((int)frame);
 		else {
 			uint32_t b0, b1;
 			const uint32_t p0 = pad_bits(0, &b0), p1 = pad_bits(1, &b1);
 			hw.p1 = ~p0;
 			hw.p2 = ~p1;
-			if ((b0 & INPUT_GAMEPAD_BACK) && (b0 & INPUT_GAMEPAD_START)) {
-				hw.p1 = 0xffffffffu;
-				if (++exit_hold > 60) break;
-			} else exit_hold = 0;
-			// Left shoulder + Back goes through the filters, + Start through 4:3 and 16:9; a press, not a hold, unseen by the game.
-			if (b0 & INPUT_GAMEPAD_LEFT_SHOULDER) {
-				if ((b0 & INPUT_GAMEPAD_BACK) && !(last_b & INPUT_GAMEPAD_BACK)) filter = (filter + 1) % FILTERS;
-				if ((b0 & INPUT_GAMEPAD_START) && !(last_b & INPUT_GAMEPAD_START)) wide = !wide;
-				if ((b0 & INPUT_GAMEPAD_X) && !(last_b & INPUT_GAMEPAD_X)) {
-					opt[O_LINES] = (opt[O_LINES] + 1) % 5;
-					lines_prepare();
-				}
-				hw.p1 |= IN_COIN | IN_START | IN_HQ | IN_LQ;
+			// The game needs a tap of Start for itself, so the menu takes half a second's hold of it; or Back in free play, where the
+			// game has no use for a coin.
+			start_hold = b0 & INPUT_GAMEPAD_START ? start_hold + 1 : 0;
+			if (start_hold == 30) pause_now = true;
+			if (!opt[O_COINS]) {
+				if ((b0 & INPUT_GAMEPAD_BACK) && !(last_b & INPUT_GAMEPAD_BACK)) pause_now = true;
+				hw.p1 |= IN_COIN;
+			}
+			if (wait_release) {
+				if (b0) hw.p1 = 0xffffffffu;
+				else wait_release = false;
 			}
 			last_b = b0;
+		}
+		if (pause_now && have_screen && !wait_release) {
+			const int action = options_screen(NULL, true);
+			filter = opt[O_FILTER];
+			wide = opt[O_WIDE];
+			audio_gain = (float)opt[O_VOLUME] / 10.0f;
+			hw.p1 = hw.p2 = 0xffffffffu;
+			wait_release = true;
+			start_hold = 0;
+			last_report = fps_last = ticks();
+			if (action == PAUSE_OTHER_GAME) { other_game = true; break; }
+			if (action == PAUSE_QUIT) break;
 		}
 		if (opt[O_TRAINING] || test_training) training_apply();
 		const uint64_t t0 = ticks();
@@ -1110,6 +1106,11 @@ int main(void)
 			xsdk_log_write("ki360: longest emulation of a frame %.2f ms, waiting for the disk %.2f ms a frame, disk words copied %llu",
 				(double)run_longest / TICKS_MS, (double)(ide_wait_ticks - disk_last) / TICKS_MS / 600, (unsigned long long)jit_stats.disk_words);
 			disk_last = ide_wait_ticks;
+			// A disk with no valid settings yet: when the game has written them, the choice goes in, for the next time it opens.
+			const int difficulty_now = adjust_difficulty();
+			xsdk_log_write("ki360: difficulty now %d of 5", difficulty_now);
+			if (opt[O_DIFFICULTY] && difficulty_now != opt[O_DIFFICULTY] && adjust_set_difficulty(opt[O_DIFFICULTY]))
+				xsdk_log_write("ki360: difficulty set to %d, for when the game next opens", opt[O_DIFFICULTY]);
 			run_longest = 0;
 			xsdk_log_write("ki360: jit blocks %llu, %llu KB, flushes %llu, enters %llu, slow loads %llu, slow stores %llu, interpreted ops %llu (%.0f, %.0f, %.0f a frame)",
 				(unsigned long long)jit_stats.blocks, (unsigned long long)(jit_stats.code_bytes >> 10), (unsigned long long)jit_stats.flushes,
@@ -1135,14 +1136,11 @@ int main(void)
 	}
 	(void)flush_t;
 	if (!nosave) ide_flush();
-	if (filter != saved_filter || wide != saved_wide || opt[O_LINES] != saved_lines) {
-		opt[O_FILTER] = filter;
-		opt[O_WIDE] = wide;
-		options_save();
-	}
 	audio_stop = true;
 	dsp_stop = true;
 	ide_stop = true;
 	xsdk_log_write("ki360: leaving at frame %u", (unsigned)frame);
+	// The cleanest way back to the choice of game: the .xex again, from nothing.
+	if (other_game && xsdk_launch(ExLoadedImageName, NULL, 0) != 0) xsdk_log_write("ki360: the .xex can't be opened again");
 	return 0;
 }

@@ -27,6 +27,6 @@ target_include_directories(KillerInstinct PRIVATE src ${UC}
 	${CHDR}/include ${CHDR}/deps/lzma-26.02/include ${CHDR}/deps/miniz-3.1.2 ${CHDR}/deps/zstd-1.5.7)
 target_compile_definitions(KillerInstinct PRIVATE KI_XBOX KI_JIT)
 target_compile_options(KillerInstinct PRIVATE -O2 -fno-strict-aliasing -ffp-contract=off -w)
-# Writes KillerInstinct_shaders.h, with blit_vert, blit_frag, blit_cubic_frag and blit_scale3x_frag.
-xsdk_add_shaders(KillerInstinct src/blit.vert src/blit.frag src/blit_cubic.frag src/blit_scale3x.frag)
+# Writes KillerInstinct_shaders.h, with blit_vert, blit_frag, blit_sharp_frag, blit_cubic_frag and blit_scale3x_frag.
+xsdk_add_shaders(KillerInstinct src/blit.vert src/blit.frag src/blit_sharp.frag src/blit_cubic.frag src/blit_scale3x.frag)
 xsdk_add_xex(KillerInstinct NAME "Killer Instinct 360")

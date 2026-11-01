@@ -3,7 +3,7 @@
 Port para Xbox 360 feito por **Matherzin**, baseado no [UltraCombo](https://github.com/thefixinhixon/UltraCombo) (MIT).
 Xbox 360 port by **Matherzin**, based on UltraCombo.
 
-**Estado / Status:** teste 5, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
+**Estado / Status:** teste 6, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
 
 ## Português
 
@@ -29,13 +29,15 @@ Basta um dos dois jogos. Os arquivos são achados pelo CRC, seja qual for o nome
 ### Controles
 
 Analógico ou direcional movem. X, Y e RB são os socos (fraco, médio, forte). A, B e RT são os chutes. Start começa,
-Back coloca crédito. LB + Back troca o filtro (nítido, suavizado, bicúbico). LB + Start troca 4:3 e tela inteira esticada.
-Segure Back + Start por 1 segundo para sair.
+Back coloca crédito quando o jogo está com fichas.
+
+Durante o jogo, **segure Start por meio segundo** (ou aperte Back, no jogo livre) para abrir o menu: continuar, escolher outro jogo,
+sair e todas as opções.
 
 ### Opções
 
-No menu, Y abre as opções: dificuldade, sangue, golpes finais, créditos, treino, filtro, proporção, scanlines, FPS, botões, vibração,
-volume e início rápido. Ficam em `ki_opcoes.cfg`, ao lado do `.xex`.
+No menu de escolha, Y abre as opções: dificuldade, sangue, golpes finais, créditos, treino, filtro (bilinear nítido, pixels nítidos,
+bilinear comum, Catmull-Rom, Scale3x), proporção, scanlines, FPS, botões, vibração, volume e início rápido. Ficam em `ki_opcoes.cfg`, ao lado do `.xex`.
 
 ### Menu com imagem
 
@@ -44,13 +46,22 @@ ki_menu.bin` e ponha ao lado do `.xex`. A imagem é sua: ela não entra no repos
 
 ### Compilar
 
-Precisa de Linux ou WSL, Python 3, CMake, Ninja, e do [xsdk](https://github.com/xenosworks/xsdk) com o GCC dele
-(`powerpc-xsdk-elf`), compilado como o `docs/GETTING_STARTED.md` do xsdk explica.
+Não é preciso nenhum arquivo do jogo para compilar. Você precisa de Linux ou WSL com Git, Python 3, CMake e Ninja:
 
 ```bash
-git clone <este repositório> ki360
-XSDK_HOME=/caminho/com/xsdk-e-xsdk-gcc ki360/build.sh
+sudo apt install git python3 cmake ninja-build
 ```
+
+1. Instale o [xsdk](https://github.com/xenosworks/xsdk) com o GCC dele (`powerpc-xsdk-elf`), como o `docs/GETTING_STARTED.md` do
+   xsdk explica. Deixe as pastas `xsdk/` e `xsdk-gcc/` lado a lado, por exemplo em `$HOME`.
+2. Baixe este repositório e compile. `XSDK_HOME` é a pasta que contém `xsdk/` e `xsdk-gcc/`:
+
+```bash
+git clone https://github.com/Matherzinho/ki360.git
+XSDK_HOME="$HOME" ki360/build.sh
+```
+
+3. Copie `ki360/build/KillerInstinct.xex` para uma pasta do console, junto com os seus arquivos do jogo, e abra o `.xex`.
 
 O resultado é `build/KillerInstinct.xex`. O script baixa o UltraCombo no commit de `patches/base-commit.txt` e aplica
 `patches/ultracombo-xsdk.patch`. Nenhum dado de jogo entra na compilação.
@@ -59,8 +70,8 @@ O resultado é `build/KillerInstinct.xex`. O script baixa o UltraCombo no commit
 
 O jogo desenha por software, em MIPS, em uma imagem de 320x240 na memória. Não há um chip 3D para pedir mais resolução, e
 os gráficos são pré-renderizados nesse tamanho. Aumentar a resolução interna exigiria reescrever os desenhos do jogo e ter
-arte maior. A saída é sempre 720p, ampliada pela GPU, sem detalhe novo: exatamente 3 vezes (960x720), bilinear ou Catmull-Rom,
-em 4:3 com faixas pretas ou esticada para 1280x720.
+arte maior. A saída é sempre 720p, ampliada pela GPU, sem detalhe novo: exatamente 3 vezes (960x720) em 4:3 com faixas pretas,
+ou esticada para 1280x720.
 
 ### Testes
 
@@ -82,14 +93,16 @@ From your own MAME files, beside the `.xex`: `kinst.zip` and `kinst\kinst.chd` f
 
 ### Controls
 
-Stick or D-pad to move. X, Y, RB punch (quick, medium, fierce). A, B, RT kick. Start begins, Back adds a credit. LB + Back
-goes through the filters (sharp, smooth, bicubic). LB + Start swaps 4:3 and stretched full screen. Hold Back + Start for a
-second to quit.
+Stick or D-pad to move. X, Y, RB punch (quick, medium, fierce). A, B, RT kick. Start begins, Back adds a credit when the game
+takes coins.
+
+In the game, **hold Start for half a second** (or press Back, in free play) for the menu: resume, choose another game, quit and all
+the options.
 
 ### Options
 
-In the menu, Y opens the options: difficulty, blood, finishing moves, credits, training, filter, aspect, scanlines, FPS, buttons,
-rumble, volume and quick start. They're kept in `ki_opcoes.cfg`, beside the `.xex`.
+In the choice of game, Y opens the options: difficulty, blood, finishing moves, credits, training, filter (sharp bilinear, sharp
+pixels, plain bilinear, Catmull-Rom, Scale3x), aspect, scanlines, FPS, buttons, rumble, volume and quick start. They're kept in `ki_opcoes.cfg`, beside the `.xex`.
 
 ### Picture menu
 
@@ -98,13 +111,16 @@ ki_menu.bin` and put it beside the `.xex`. The picture is yours: it goes neither
 
 ### Building
 
-You need Linux or WSL, Python 3, CMake, Ninja, and [xsdk](https://github.com/xenosworks/xsdk) with its GCC
-(`powerpc-xsdk-elf`), built as xsdk's `docs/GETTING_STARTED.md` explains.
+No game file is needed to build. You need Linux or WSL with Git, Python 3, CMake and Ninja
+(`sudo apt install git python3 cmake ninja-build`), and [xsdk](https://github.com/xenosworks/xsdk) with its GCC
+(`powerpc-xsdk-elf`), built as xsdk's `docs/GETTING_STARTED.md` explains, with `xsdk/` and `xsdk-gcc/` side by side:
 
 ```bash
-git clone <this repository> ki360
-XSDK_HOME=/path/with/xsdk-and-xsdk-gcc ki360/build.sh
+git clone https://github.com/Matherzinho/ki360.git
+XSDK_HOME="$HOME" ki360/build.sh
 ```
+
+Copy `ki360/build/KillerInstinct.xex` to a folder on the console with your game files, and open it.
 
 The result is `build/KillerInstinct.xex`. The script fetches UltraCombo at the commit in `patches/base-commit.txt` and applies
 `patches/ultracombo-xsdk.patch`. No game data goes into the build.
@@ -112,8 +128,8 @@ The result is `build/KillerInstinct.xex`. The script fetches UltraCombo at the c
 ### Why there is no 720p internal resolution
 
 The game draws in software, in MIPS, into a 320x240 image in memory. There is no 3D chip to ask for more pixels, and the art is
-pre-rendered at that size. The output is always 720p, enlarged by the GPU with no new detail: exactly 3 times (960x720), bilinear
-or Catmull-Rom, 4:3 with black bars or stretched to 1280x720.
+pre-rendered at that size. The output is always 720p, enlarged by the GPU with no new detail: exactly 3 times (960x720), 4:3 with
+black bars, or stretched to 1280x720.
 
 ## Credits and licenses
 

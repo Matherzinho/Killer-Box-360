@@ -3,6 +3,7 @@
 # and of the .xex: a picture with a game's art is yours to keep, not this project's to hand out. Needs Pillow.
 #   tools/make_menu.py image.jpg ki_menu.bin
 # The cabinets are expected where menu_cabinet in src/ki_main.c says, in 1280x720: the first in x 150 to 600, the second in 705 to 1125.
+# Any image of about 16:9 with the cabinets there will do; a different layout means changing menu_cabinet too.
 import os
 import sys
 from PIL import Image

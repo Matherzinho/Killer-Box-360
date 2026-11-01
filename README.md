@@ -3,7 +3,7 @@
 Port para Xbox 360 feito por **Matherzin**, baseado no [UltraCombo](https://github.com/thefixinhixon/UltraCombo) (MIT).
 Xbox 360 port by **Matherzin**, based on UltraCombo.
 
-**Estado / Status:** teste 4, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
+**Estado / Status:** teste 5, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
 
 ## Português
 
@@ -31,6 +31,11 @@ Basta um dos dois jogos. Os arquivos são achados pelo CRC, seja qual for o nome
 Analógico ou direcional movem. X, Y e RB são os socos (fraco, médio, forte). A, B e RT são os chutes. Start começa,
 Back coloca crédito. LB + Back troca o filtro (nítido, suavizado, bicúbico). LB + Start troca 4:3 e tela inteira esticada.
 Segure Back + Start por 1 segundo para sair.
+
+### Opções
+
+No menu, Y abre as opções: dificuldade, sangue, golpes finais, créditos, treino, filtro, proporção, scanlines, FPS, botões, vibração,
+volume e início rápido. Ficam em `ki_opcoes.cfg`, ao lado do `.xex`.
 
 ### Menu com imagem
 
@@ -80,6 +85,11 @@ From your own MAME files, beside the `.xex`: `kinst.zip` and `kinst\kinst.chd` f
 Stick or D-pad to move. X, Y, RB punch (quick, medium, fierce). A, B, RT kick. Start begins, Back adds a credit. LB + Back
 goes through the filters (sharp, smooth, bicubic). LB + Start swaps 4:3 and stretched full screen. Hold Back + Start for a
 second to quit.
+
+### Options
+
+In the menu, Y opens the options: difficulty, blood, finishing moves, credits, training, filter, aspect, scanlines, FPS, buttons,
+rumble, volume and quick start. They're kept in `ki_opcoes.cfg`, beside the `.xex`.
 
 ### Picture menu
 

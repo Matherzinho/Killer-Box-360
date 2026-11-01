@@ -3,6 +3,12 @@
 Killer Instinct and Killer Instinct 2 for the Xbox 360, from the player's files, on UltraCombo's machine (commit in
 `patches/base-commit.txt`) with `src/jit.c`, a MIPS III to PowerPC translator that runs on the console, in xsdk's `.jit` pool.
 
+## Test 5 (2026-11-01): options, Scale3x, scanlines, quick start; never run on the console
+
+The console's log of test 4 (KI1, 3000 frames): behind only in the first 1200 frames, then 60 fps with no audio underruns; hence the
+quick start. Captured on Xenia with test keys (`ki_menukeys.txt`): the menu, the options, a game opened from the menu, the filters and
+lines. Internal resolution stays 320x240, drawn by the game's own code; output stays 720p, xsdk having no 1080p.
+
 ## Test 4 (2026-11-01): test 3 and a picture menu; never run on the console
 
 `ki_menu.bin` beside the `.xex`, from `tools/make_menu.py`, the player's own; the text menu without it. Each choice captured on Xenia
@@ -80,7 +86,7 @@ From the fights: 60M guest instructions a second at most; helpers a frame ~2,000
 
 - `tests/ki_test.c`, built by `tests/build.sh`: `qemu-ppc64 ki_test ki2 RUN_DIR DISK FRAMES SCRIPT [verify] [nochain] [async] [nobulk] [selftest] [slice=N] [dump=N DIR]`.
 - Flag files beside the .xex: `ki_interp.txt` (no translator), `ki_game.txt` (1 or 2), `ki_script.txt`, `ki_hash.txt` (frame to stop at,
-  hash every 20), `ki_dump.txt` (frames between PPMs, `cache:`), `ki_nosave.txt`, `ki_dsw.txt`, `ki_nochain.txt`, `ki_verify.txt`, `ki_stop.txt`, `ki_dspsync.txt` (DSP on the game's thread), `ki_idesync.txt` (disk too), `ki_nobulk.txt` (no copy of the data port), `ki_menutest.txt` (1 or 2: capture the menu), `ki_filter.txt`
+  hash every 20), `ki_dump.txt` (frames between PPMs, `cache:`), `ki_nosave.txt`, `ki_dsw.txt`, `ki_nochain.txt`, `ki_verify.txt`, `ki_stop.txt`, `ki_dspsync.txt` (DSP on the game's thread), `ki_idesync.txt` (disk too), `ki_nobulk.txt` (no copy of the data port), `ki_menutest.txt` (1 or 2: capture the menu), `ki_menukeys.txt`, `ki_bootskip.txt`, `ki_lines.txt`, `ki_training.txt`, `ki_filter.txt`
   (0 to 2), `ki_wide.txt`.
 
 ## Not done

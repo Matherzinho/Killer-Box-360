@@ -717,6 +717,102 @@ static void gen_interp(uint32_t op, uint32_t pc, bool dl)
 	b_to(g.t_op, 1);
 }
 
+// ---- COP1: the floating point the second game uses in its fights ----
+// The interpreter's own instructions (lfs, fadds, stfs...) on the same registers in memory, so results match it bit for bit.
+// Only with COP1 on and FR set, as both games run it, read at each instruction: otherwise the interpreter's.
+_Static_assert(SR_CU1 == 1u << 29 && SR_FR == 1u << 26, "the guard below reads these two bits");
+static inline void lfs(int f, int ra, int d) { D(48, f, ra, d); }
+static inline void lfd(int f, int ra, int d) { D(50, f, ra, d); }
+static inline void stfs(int f, int ra, int d) { D(52, f, ra, d); }
+static inline void stfd(int f, int ra, int d) { D(54, f, ra, d); }
+static inline void fa(int op, int t, int a, int b, int c, int xo) { E((uint32_t)op << 26 | t << 21 | a << 16 | b << 11 | c << 6 | xo << 1); }
+static inline void fx(int t, int b, int xo) { E(63u << 26 | t << 21 | b << 11 | xo << 1); }
+static inline void fcmpu(int cr, int a, int b) { E(63u << 26 | cr << 23 | a << 16 | b << 11); }
+static inline void cntlzw(int ra, int rs) { X(rs, ra, 0, 26); }
+
+// With FR set each register is 64 bits; a single is its low word, at +4 in the host's byte order.
+static int fslot(int n) { return (int)offsetof(cpu_t, fpr) + 8 * n + 4; }
+static int dslot(int n) { return (int)offsetof(cpu_t, fpr) + 8 * n; }
+
+static uint32_t *fpu_guard(void)
+{
+	ld(S3, RCPU, (int)offsetof(cpu_t, cp0) + 8 * CP0_STATUS);
+	rlwinm(S3, S3, 6, 28, 31);               // (status >> 26) & 15: CU1 is 8, FR is 1
+	andi_(S3, S3, 9);
+	cmplwi(0, S3, 9);
+	return bc_later(BO_F, CR_EQ);
+}
+
+static bool gen_cop1(uint32_t op, uint32_t pc, bool dl)
+{
+	const unsigned o = op >> 26, fmt = (op >> 21) & 31, ft = (op >> 16) & 31, fs = (op >> 11) & 31, fd = (op >> 6) & 31, fn = op & 63;
+	const int imm = (int16_t)op;
+	if (o == 0x31 || o == 0x39) {            // LWC1, SWC1: a word between memory and a single
+		uint32_t *guard = fpu_guard();
+		if (o == 0x31) {
+			gen_load(L_U32, 4, 0, (int)((op >> 21) & 31), imm, pc, dl);   // into r3
+			stw(S3, RCPU, fslot((int)ft));
+		} else {
+			ea_of((int)((op >> 21) & 31), imm);
+			lwz(S4, RCPU, fslot((int)ft));
+			uint32_t *slow = page_lookup(RWR);
+			stwbrx(S4, 0, S12);
+			add_stub(slow, ST_STORE, S4, 0, pc, 4u | (dl ? 0x100u : 0), g.p);
+		}
+		add_stub(guard, ST_OP, dl ? 1 : 0, 0, pc, op, g.p);
+		return true;
+	}
+	if (o != 0x11) return false;
+	const bool sgl = fmt == 0x10, dbl = fmt == 0x11;
+	bool ok = fmt == 0x00 || fmt == 0x04;
+	if (sgl || dbl) ok = fn <= 0x03 || (fn >= 0x05 && fn <= 0x07) || fn >= 0x30 || (sgl && fn == 0x21) || (dbl && fn == 0x20);
+	if (!ok) return false;
+	uint32_t *guard = fpu_guard();
+	if (fmt == 0x00) {                       // MFC1
+		const int d = dst((int)ft);
+		lwz(d, RCPU, fslot((int)fs));
+		extsw(d, d);
+		wb((int)ft, d);
+	} else if (fmt == 0x04) {                // MTC1
+		stw(src((int)ft, S4), RCPU, fslot((int)fs));
+	} else if (fn == 0x06) {                 // MOV: the bits as they are
+		if (sgl) { lwz(S4, RCPU, fslot((int)fs)); stw(S4, RCPU, fslot((int)fd)); }
+		else { ld(S4, RCPU, dslot((int)fs)); std_(S4, RCPU, dslot((int)fd)); }
+	} else {
+		if (sgl) { lfs(1, RCPU, fslot((int)fs)); lfs(2, RCPU, fslot((int)ft)); }
+		else { lfd(1, RCPU, dslot((int)fs)); lfd(2, RCPU, dslot((int)ft)); }
+		const int A = sgl ? 59 : 63;
+		if (fn >= 0x30) {                    // C.cond: lt 4, eq 2, unordered 1, into FCR31's bit 23
+			const int c = (int)(fn & 15), mask = ((c & 4) ? 8 : 0) | ((c & 2) ? 2 : 0) | ((c & 1) ? 1 : 0);
+			fcmpu(1, 1, 2);
+			mfcr(S3);
+			rlwinm(S3, S3, 8, 28, 31);       // cr1: lt 8, gt 4, eq 2, unordered 1
+			andi_(S3, S3, mask);
+			cntlzw(S3, S3);
+			rlwinm(S3, S3, 27, 31, 31);      // 1 when nothing matched
+			xori(S3, S3, 1);
+			lwz(S4, RCPU, (int)offsetof(cpu_t, fcr31));
+			rlwimi(S4, S3, 23, 8, 8);
+			stw(S4, RCPU, (int)offsetof(cpu_t, fcr31));
+		} else {
+			switch (fn) {
+			case 0x00: fa(A, 1, 1, 2, 0, 21); break;
+			case 0x01: fa(A, 1, 1, 2, 0, 20); break;
+			case 0x02: fa(A, 1, 1, 0, 2, 25); break;
+			case 0x03: fa(A, 1, 1, 2, 0, 18); break;
+			case 0x05: fx(1, 1, 264); break;
+			case 0x07: fx(1, 1, 40); break;
+			case 0x20: fx(1, 1, 12); break;  // CVT.S.D: frsp
+			default: break;                  // CVT.D.S: the load already widened it
+			}
+			if (sgl ? fn != 0x21 : fn == 0x20) stfs(1, RCPU, fslot((int)fd));
+			else stfd(1, RCPU, dslot((int)fd));
+		}
+	}
+	add_stub(guard, ST_OP, dl ? 1 : 0, 0, pc, op, g.p);
+	return true;
+}
+
 // (a < b) as a whole 64-bit compare, without branches; a and b may be r3, r4.
 static void gen_slt(int d, int a, int b)
 {
@@ -915,6 +1011,9 @@ static void gen_op(uint32_t op, uint32_t pc, bool dl)
 	case 0x2b: gen_store(4, rt, rs, imm, pc, dl); return;
 	case 0x3f: gen_store(8, rt, rs, imm, pc, dl); return;
 	case 0x2f: return; // CACHE
+	case 0x11: case 0x31: case 0x39:
+		if (gen_cop1(op, pc, dl)) return;
+		break;
 	case 0x10:
 		// The verifier compares clocks only by going through the helper, which it knows to skip.
 		if (!jit_verify && rs == 0 && rt) {

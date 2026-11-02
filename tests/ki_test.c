@@ -200,6 +200,7 @@ int main(int argc, char **argv)
 	for (int i = 0; i < 64; i++)
 		if (jit_stats.op_count[i]) n += snprintf(ops + n, sizeof ops - (size_t)n, " %02x:%llu", i, (unsigned long long)jit_stats.op_count[i]);
 	printf("interpreted by opcode:%s\n", ops);
+	printf("status %08llx\n", (unsigned long long)cpu.cp0[CP0_STATUS]);
 	extern void jit_hot_report(void);
 	jit_hot_report();
 	extern void jit_verified_report(void);

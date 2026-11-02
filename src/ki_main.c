@@ -21,6 +21,7 @@
 #include "xsdk/log.h"
 #include "xsdk/present.h"
 #include "xsdk/shader.h"
+#include "xsdk/system.h"
 #include "xsdk/text.h"
 #include "xsdk/texture.h"
 #include "xsdk/thread.h"
@@ -63,8 +64,10 @@ static int flag_file(const char *name, int if_absent)
 }
 
 // ---- the options: ki_opcoes.cfg beside the .xex, key=value, chosen in the menu ----
-enum { O_DIFFICULTY, O_BLOOD, O_BLOOD_COLOUR, O_FINISHING, O_COINS, O_DEMO_SOUND, O_TRAINING, O_FILTER, O_WIDE, O_LINES, O_FPS, O_LAYOUT,
-	O_RUMBLE, O_VOLUME, O_FAST_BOOT, OPTIONS };
+enum { O_LANGUAGE, O_DIFFICULTY, O_BLOOD, O_BLOOD_COLOUR, O_FINISHING, O_COINS, O_DEMO_SOUND, O_TRAINING, O_FILTER, O_WIDE, O_LINES, O_FPS,
+	O_LAYOUT, O_RUMBLE, O_VOLUME, O_FAST_BOOT, OPTIONS };
+enum { LANG_PT, LANG_EN, LANG_ES, LANGS };
+static const char *const names_language[] = { "Portugu\xc3\xaas", "English", "Espa\xc3\xb1ol" };
 static const char *const names_yes_no[] = { "N\xc3\xa3o", "Sim" };
 static const char *const names_difficulty[] = { "N\xc3\xa3o mudar", "Muito f\xc3\xa1""cil", "F\xc3\xa1""cil", "M\xc3\xa9""dio", "Dif\xc3\xad""cil", "Muito dif\xc3\xad""cil" };
 static const char *const names_blood[] = { "Nenhum", "Pouco", "M\xc3\xa9""dio", "Muito" };
@@ -76,6 +79,7 @@ static const char *const names_lines[] = { "N\xc3\xa3o", "Leves", "M\xc3\xa9""di
 static const char *const names_layout[] = { "X Y RB / A B RT", "A B RT / X Y RB", "X Y LT / A B RT" };
 static const char *const names_volume[] = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
 static const struct { const char *key, *label; int start, count; const char *const *names; } option_info[OPTIONS] = {
+	[O_LANGUAGE] = { "idioma", "Idioma", 0, LANGS, names_language },
 	[O_DIFFICULTY] = { "dificuldade", "Dificuldade", 0, 6, names_difficulty },
 	[O_BLOOD] = { "sangue", "Sangue", 3, 4, names_blood },
 	[O_BLOOD_COLOUR] = { "cor_sangue", "Cor do sangue (KI1)", 0, 2, names_blood_colour },
@@ -94,16 +98,107 @@ static const struct { const char *key, *label; int start, count; const char *con
 };
 static int opt[OPTIONS];
 
+// The screens' words: Portuguese, English, Spanish. Each text is looked up by its Portuguese; one not here stays as it is.
+static const char *const words[][LANGS] = {
+	{ "Idioma", "Language", "Idioma" },
+	{ "Dificuldade", "Difficulty", "Dificultad" },
+	{ "Sangue", "Blood", "Sangre" },
+	{ "Cor do sangue (KI1)", "Blood colour (KI1)", "Color de la sangre (KI1)" },
+	{ "Golpes finais", "Finishing moves", "Golpes finales" },
+	{ "Cr\xc3\xa9""ditos", "Credits", "Cr\xc3\xa9""ditos" },
+	{ "Som na demonstra\xc3\xa7\xc3\xa3o", "Sound in the demo", "Sonido en la demostraci\xc3\xb3n" },
+	{ "Treino: vida volta, tempo para", "Training: endless health/time", "Pr\xc3\xa1""ctica: vida/reloj infinitos" },
+	{ "Filtro da imagem", "Picture filter", "Filtro de imagen" },
+	{ "Propor\xc3\xa7\xc3\xa3o", "Aspect ratio", "Proporci\xc3\xb3n" },
+	{ "Mostrar FPS", "Show FPS", "Mostrar FPS" },
+	{ "Socos / chutes", "Punches / kicks", "Pu\xc3\xb1""etazos / patadas" },
+	{ "Vibrar ao apanhar", "Rumble when hit", "Vibrar al recibir golpes" },
+	{ "Volume", "Volume", "Volumen" },
+	{ "In\xc3\xad""cio r\xc3\xa1pido", "Quick start", "Inicio r\xc3\xa1pido" },
+	{ "N\xc3\xa3o", "No", "No" },
+	{ "Sim", "Yes", "S\xc3\xad" },
+	{ "N\xc3\xa3o mudar", "Don't change", "No cambiar" },
+	{ "Muito f\xc3\xa1""cil", "Very easy", "Muy f\xc3\xa1""cil" },
+	{ "F\xc3\xa1""cil", "Easy", "F\xc3\xa1""cil" },
+	{ "M\xc3\xa9""dio", "Medium", "Medio" },
+	{ "Dif\xc3\xad""cil", "Hard", "Dif\xc3\xad""cil" },
+	{ "Muito dif\xc3\xad""cil", "Very hard", "Muy dif\xc3\xad""cil" },
+	{ "Nenhum", "None", "Nada" },
+	{ "Pouco", "A little", "Poca" },
+	{ "Muito", "A lot", "Mucha" },
+	{ "Vermelho", "Red", "Roja" },
+	{ "Branco", "White", "Blanca" },
+	{ "Jogo livre", "Free play", "Juego libre" },
+	{ "Com fichas (Back)", "Coins (Back)", "Con fichas (Back)" },
+	{ "Bilinear n\xc3\xadtido", "Sharp bilinear", "Bilineal n\xc3\xadtido" },
+	{ "Pixels n\xc3\xadtidos", "Sharp pixels", "P\xc3\xadxeles n\xc3\xadtidos" },
+	{ "Bilinear comum", "Plain bilinear", "Bilineal com\xc3\xban" },
+	{ "Leves", "Light", "Leves" },
+	{ "M\xc3\xa9""dias", "Medium", "Medias" },
+	{ "Fortes", "Strong", "Fuertes" },
+	{ "Continuar", "Resume", "Continuar" },
+	{ "Escolher outro jogo", "Choose another game", "Elegir otro juego" },
+	{ "Sair do jogo", "Quit the game", "Salir del juego" },
+	{ "Op\xc3\xa7\xc3\xb5""es", "Options", "Opciones" },
+	{ "Y: Op\xc3\xa7\xc3\xb5""es", "Y: Options", "Y: Opciones" },
+	{ "Port feito por Matherzin, baseado no UltraCombo", "Port by Matherzin, based on UltraCombo", "Port hecho por Matherzin, basado en UltraCombo" },
+	{ "Direcional: escolher e mudar     B: voltar e guardar     X: tudo como vem de f\xc3\xa1""brica\n"
+	  "Dificuldade, sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. O resto, na hora.",
+	  "D-pad: choose and change     B: back and save     X: everything as it came from the factory\n"
+	  "Difficulty, blood, finishing moves, credits and demo sound apply when the game opens. The rest, right away.",
+	  "Cruceta: elegir y cambiar     B: volver y guardar     X: todo como viene de f\xc3\xa1""brica\n"
+	  "Dificultad, sangre, golpes finales, cr\xc3\xa9""ditos y demostraci\xc3\xb3n valen al abrir el juego. El resto, al momento." },
+	{ "Carregando...", "Loading...", "Cargando..." },
+	{ "Killer Instinct no Xbox 360", "Killer Instinct on Xbox 360", "Killer Instinct en Xbox 360" },
+	{ "Back + Start: sair", "Back + Start: quit", "Back + Start: salir" },
+	{ "O disco do jogo nao pode ser lido. Veja o LEIA-ME.", "The game's disk can't be read. See the README.", "No se puede leer el disco del juego. Mira el L\xc3\x89""AME." },
+	{ "Nenhum jogo encontrado nesta pasta.\n\n"
+	  "Coloque aqui, dos seus proprios arquivos do MAME:\n"
+	  "  kinst.zip  e  kinst\\kinst.chd   (Killer Instinct)\n"
+	  "  kinst2.zip e  kinst2\\kinst2.chd (Killer Instinct 2)\n\n"
+	  "Veja o LEIA-ME.  Back + Start: sair",
+	  "No game found in this folder.\n\n"
+	  "Put here, from your own MAME files:\n"
+	  "  kinst.zip  and  kinst\\kinst.chd   (Killer Instinct)\n"
+	  "  kinst2.zip and  kinst2\\kinst2.chd (Killer Instinct 2)\n\n"
+	  "See the README.  Back + Start: quit",
+	  "No hay ning\xc3\xban juego en esta carpeta.\n\n"
+	  "Pon aqu\xc3\xad, de tus propios archivos de MAME:\n"
+	  "  kinst.zip  y  kinst\\kinst.chd   (Killer Instinct)\n"
+	  "  kinst2.zip y  kinst2\\kinst2.chd (Killer Instinct 2)\n\n"
+	  "Mira el L\xc3\x89""AME.  Back + Start: salir" },
+};
+
+static const char *T(const char *pt)
+{
+	const int l = opt[O_LANGUAGE];
+	if (l <= LANG_PT || l >= LANGS) return pt;
+	for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
+		if (!strcmp(words[i][LANG_PT], pt)) return words[i][l];
+	return pt;
+}
+
+// The console's own language at first, English for one the menu doesn't have.
+static int console_language(void)
+{
+	const uint32_t l = xsdk_system_language();
+	return l == XSDK_LANGUAGE_PORTUGUESE ? LANG_PT : l == XSDK_LANGUAGE_SPANISH ? LANG_ES : LANG_EN;
+}
+
 static void options_defaults(void)
 {
+	const int language = opt[O_LANGUAGE];
 	for (int i = 0; i < OPTIONS; i++) opt[i] = option_info[i].start;
+	opt[O_LANGUAGE] = language;              // X resets the rest, not the language
 }
 
 static void options_load(void)
 {
+	opt[O_LANGUAGE] = console_language();
 	options_defaults();
 	FILE *f = fopen("game:\\ki_opcoes.cfg", "rb");
 	if (!f) return;
+	opt[O_LANGUAGE] = LANG_PT;               // saved before there was a choice: it was Portuguese
 	char line[80], key[32];
 	int v;
 	while (fgets(line, sizeof line, f))
@@ -659,8 +754,8 @@ static void menu_draw(XsdkTexture *tex)
 {
 	uint32_t address;
 	if (!menu_begin(tex, &address)) return;
-	xsdk_text_draw(390, 8, 1, 0xffffffff, "Port feito por Matherzin, baseado no UltraCombo");
-	xsdk_text_draw(565, 676, 2, 0xffffffff, "Y: Op\xc3\xa7\xc3\xb5""es");
+	xsdk_text_draw(390, 8, 1, 0xffffffff, T("Port feito por Matherzin, baseado no UltraCombo"));
+	xsdk_text_draw(565, 676, 2, 0xffffffff, T("Y: Op\xc3\xa7\xc3\xb5""es"));
 	menu_end(address);
 }
 
@@ -717,18 +812,18 @@ static int options_screen(XsdkTexture *back, bool in_game)
 	for (;;) {
 		uint32_t address;
 		if (menu_begin(back, &address)) {
-			if (!in_game) xsdk_text_draw(100, 12, 2, 0xffffffff, "Op\xc3\xa7\xc3\xb5""es");
-			const int top = in_game ? 8 : 58, step_y = in_game ? 36 : 40;
+			if (!in_game) xsdk_text_draw(100, 12, 2, 0xffffffff, T("Op\xc3\xa7\xc3\xb5""es"));
+			const int top = in_game ? 8 : 54, step_y = in_game ? 34 : 35;
 			for (int i = 0; i < rows; i++) {
 				const int y = top + i * step_y;
 				const uint32_t colour = i == at ? 0xffffff40 : i < first ? 0xffffffff : 0xffd0d0d0;
 				xsdk_text_draw(70, y, 2, colour, i == at ? ">" : " ");
-				xsdk_text_draw(100, y, 2, colour, i < first ? actions[i] : option_info[i - first].label);
-				if (i >= first) xsdk_text_draw(760, y, 2, colour, option_info[i - first].names[opt[i - first]]);
+				xsdk_text_draw(100, y, 2, colour, T(i < first ? actions[i] : option_info[i - first].label));
+				if (i >= first) xsdk_text_draw(760, y, 2, colour, T(option_info[i - first].names[opt[i - first]]));
 			}
-			xsdk_text_draw(100, 662, 1, 0xffc0c0c0,
+			xsdk_text_draw(100, 662, 1, 0xffc0c0c0, T(
 				"Direcional: escolher e mudar     B: voltar e guardar     X: tudo como vem de f\xc3\xa1""brica\n"
-				"Dificuldade, sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. O resto, na hora.");
+				"Dificuldade, sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. O resto, na hora."));
 			menu_end(address);
 		}
 		if (menu_test && menu_keys_done()) {
@@ -834,11 +929,9 @@ static const game_t *choose_game(bool have[2])
 	bool released = false;
 	for (;;) {
 		char text[256];
-		snprintf(text, sizeof text, "Killer Instinct no Xbox 360\n"
-			"Port feito por Matherzin, baseado no UltraCombo\n\n"
-			"%s%s"
-			"Y  Op\xc3\xa7\xc3\xb5""es\n\n"
-			"Back + Start: sair", have[0] ? "A  Killer Instinct\n" : "", have[1] ? "X  Killer Instinct 2\n" : "");
+		snprintf(text, sizeof text, "%s\n%s\n\n%s%sY  %s\n\n%s", T("Killer Instinct no Xbox 360"),
+			T("Port feito por Matherzin, baseado no UltraCombo"), have[0] ? "A  Killer Instinct\n" : "", have[1] ? "X  Killer Instinct 2\n" : "",
+			T("Op\xc3\xa7\xc3\xb5""es"), T("Back + Start: sair"));
 		show_message(text);
 		uint32_t b = 0;
 		menu_read(&b);
@@ -919,6 +1012,7 @@ int main(void)
 	xsdk_log_write("ki360: Killer Instinct no Xbox 360. Port feito por Matherzin, baseado no UltraCombo (MIT)");
 	xsdk_thread_move(2);
 	bool screen = video_open();
+	options_load();
 
 	// What's there?
 	bool have[2] = { false, false };
@@ -935,17 +1029,16 @@ int main(void)
 	if (!have[0] && !have[1]) {
 		xsdk_log_write("ki360: no game found");
 		for (;;) {
-			show_message("Nenhum jogo encontrado nesta pasta.\n\n"
+			show_message(T("Nenhum jogo encontrado nesta pasta.\n\n"
 				"Coloque aqui, dos seus proprios arquivos do MAME:\n"
 				"  kinst.zip  e  kinst\\kinst.chd   (Killer Instinct)\n"
 				"  kinst2.zip e  kinst2\\kinst2.chd (Killer Instinct 2)\n\n"
-				"Veja o LEIA-ME.  Back + Start: sair");
+				"Veja o LEIA-ME.  Back + Start: sair"));
 			uint32_t b = 0;
 			pad_bits(0, &b);
 			if (!screen || ((b & INPUT_GAMEPAD_BACK) && (b & INPUT_GAMEPAD_START))) return 1;
 		}
 	}
-	options_load();
 	menu_input_open();
 	const game_t *g = choose_game(have);
 	if (!g) return 0;
@@ -959,7 +1052,7 @@ int main(void)
 	snprintf(settings, sizeof settings, "game:\\%s.settings", g->id);
 	xsdk_log_write("ki360: %s, version %s, disk %s", g->title, g->versions[version[gi]].label, disk[gi]);
 	if (!ide_open(disk[gi], nosave ? NULL : settings, g->cyls, g->heads, g->secs, g->serial_offset)) {
-		show_message("O disco do jogo nao pode ser lido. Veja o LEIA-ME.");
+		show_message(T("O disco do jogo nao pode ser lido. Veja o LEIA-ME."));
 		xsdk_log_write("ki360: the disk can't be opened");
 		return 1;
 	}
@@ -1070,10 +1163,10 @@ int main(void)
 		}
 		const uint64_t t2 = ticks();
 		if (skipping) {
-			if (frame % 30 == 1) show_message("Carregando...");
+			if (frame % 30 == 1) show_message(T("Carregando..."));
 			if (frame == boot_skip) xsdk_log_write("ki360: the quick start ended %.1f s after the game began", (double)(ticks() - boot_began) / TICKS_MS / 1000.0);
 		} else {
-			if (have_screen) show_frame(frame, credit_frames ? "Port feito por Matherzin, baseado no UltraCombo" : NULL, &upload_t);
+			if (have_screen) show_frame(frame, credit_frames ? T("Port feito por Matherzin, baseado no UltraCombo") : NULL, &upload_t);
 			if (credit_frames) credit_frames--;
 		}
 		show_t += ticks() - t2;

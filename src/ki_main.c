@@ -149,6 +149,7 @@ static const char *const words[][LANGS] = {
 	  "Cruceta: elegir y cambiar     B: volver y guardar     X: todo como viene de f\xc3\xa1""brica\n"
 	  "Dificultad, sangre, golpes finales, cr\xc3\xa9""ditos y demostraci\xc3\xb3n valen al abrir el juego. El resto, al momento." },
 	{ "Carregando...", "Loading...", "Cargando..." },
+	{ "Nova dificuldade: o jogo recome\xc3\xa7""a...", "New difficulty: the game starts over...", "Nueva dificultad: el juego vuelve a empezar..." },
 	{ "Killer Instinct no Xbox 360", "Killer Instinct on Xbox 360", "Killer Instinct en Xbox 360" },
 	{ "Back + Start: sair", "Back + Start: quit", "Back + Start: salir" },
 	{ "O disco do jogo nao pode ser lido. Veja o LEIA-ME.", "The game's disk can't be read. See the README.", "No se puede leer el disco del juego. Mira el L\xc3\x89""AME." },
@@ -581,8 +582,9 @@ static void show_frame(uint32_t frame, const char *osd, uint64_t *upload_ticks)
 	xsdk_gpu_invalidate(tex->address, tex->size_bytes);
 	*upload_ticks += ticks() - t0;
 	xsdk_gpu_set_target(present_w, present_h);
-	// The lines and the mask, in the shader. Each game line is 3 rows at 720.
-	static const float line_dark[5] = { 0.0f, 0.16f, 0.33f, 0.53f, 0.27f };
+	// The lines and the mask, in the shader. Each game line is 3 rows at 720; the curve darkens half a line on average,
+	// where the old single dark row darkened a third, hence two thirds of the old strengths.
+	static const float line_dark[5] = { 0.0f, 0.11f, 0.22f, 0.35f, 0.18f };
 	const float look[4] = { line_dark[opt[O_LINES]], opt[O_LINES] == 4 ? 0.25f : 0.0f, wide ? 1280.0f / 3.0f : 320.0f, 0.0f };
 	const XsdkShader *pixel = &ps;
 	const XsdkBuiltShader *built = &blit_frag;
@@ -823,7 +825,8 @@ static int options_screen(XsdkTexture *back, bool in_game)
 			}
 			xsdk_text_draw(100, 662, 1, 0xffc0c0c0, T(
 				"Direcional: escolher e mudar     B: voltar e guardar     X: tudo como vem de f\xc3\xa1""brica\n"
-				"Dificuldade, sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. O resto, na hora."));
+				"Dificuldade, sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. O resto, na hora.")
+				);
 			menu_end(address);
 		}
 		if (menu_test && menu_keys_done()) {
@@ -919,6 +922,8 @@ static int menu_picture(const bool have[2])
 static const game_t *choose_game(bool have[2])
 {
 	int forced = flag_file("ki_game.txt", 0);
+	char again = 0;                          // reopened by itself to start a game over: straight back into it
+	if (xsdk_launch_data(&again, 1) == 1 && (again == '1' || again == '2')) forced = again - '0';
 	if (forced == 1 && have[0]) return &game_ki1;
 	if (forced == 2 && have[1]) return &game_ki2;
 	if (!have_screen) return have[1] ? &game_ki2 : &game_ki1;
@@ -1106,7 +1111,7 @@ int main(void)
 	uint32_t frame = 0;
 	uint64_t run_t = 0, upload_t = 0, audio_t = 0, last_report = ticks(), flush_t = 0, show_t = 0, dsp_last = 0, disk_last = 0, run_longest = 0;
 	uint32_t credit_frames = 480, start_hold = 0, last_b = 0;
-	bool wait_release = false, other_game = false;
+	bool wait_release = false, other_game = false, restart = false;
 	const uint64_t boot_began = ticks();
 	uint64_t fps_last = boot_began;
 	jit_stats_t last = jit_stats;
@@ -1134,7 +1139,16 @@ int main(void)
 			last_b = b0;
 		}
 		if (pause_now && have_screen && !wait_release) {
+			const int difficulty_before = opt[O_DIFFICULTY];
 			const int action = options_screen(NULL, true);
+			// The board reads its difficulty only when it's switched on: a new one starts the game over, as an operator would.
+			if (action == PAUSE_RESUME && opt[O_DIFFICULTY] && opt[O_DIFFICULTY] != difficulty_before &&
+				adjust_set_difficulty(opt[O_DIFFICULTY])) {
+				xsdk_log_write("ki360: difficulty %d chosen in the game: starting it over", opt[O_DIFFICULTY]);
+				show_message(T("Nova dificuldade: o jogo recome\xc3\xa7""a..."));
+				restart = true;
+				break;
+			}
 			filter = opt[O_FILTER];
 			wide = opt[O_WIDE];
 			audio_gain = (float)opt[O_VOLUME] / 10.0f;
@@ -1235,5 +1249,7 @@ int main(void)
 	xsdk_log_write("ki360: leaving at frame %u", (unsigned)frame);
 	// The cleanest way back to the choice of game: the .xex again, from nothing.
 	if (other_game && xsdk_launch(ExLoadedImageName, NULL, 0) != 0) xsdk_log_write("ki360: the .xex can't be opened again");
+	const char again = gi == 0 ? '1' : '2';
+	if (restart && xsdk_launch(ExLoadedImageName, &again, 1) != 0) xsdk_log_write("ki360: the .xex can't be opened again");
 	return 0;
 }

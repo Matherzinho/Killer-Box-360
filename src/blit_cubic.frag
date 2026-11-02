@@ -29,9 +29,11 @@ void main()
 		+ texture(u_texture, vec2(t0.x, t3.y)).rgb * w0.x * w3.y
 		+ texture(u_texture, vec2(t12.x, t3.y)).rgb * w12.x * w3.y
 		+ texture(u_texture, vec2(t3.x, t3.y)).rgb * w3.x * w3.y;
-	// k.x how dark each game line's last row, k.y how strong the mask, k.z the mask's stripes across the picture.
-	float last_row = step(0.6667, fract(v_uv.y * 240.0));
-	float stripe = fract(v_uv.x * look.k.z);
+	// k.x how dark the lines, k.y how strong the mask. Both from the pixel's own row and column, three to a game pixel at 720,
+	// not from the picture's coordinate: exact down to the last row, and a smooth curve, so the TV's stretch to 1080 can't
+	// turn them into lines of uneven thickness.
+	float last_row = 0.5 + 0.5 * cos(6.2831853 * (fract(gl_FragCoord.y / 3.0) - 0.8333));
+	float stripe = fract(gl_FragCoord.x / 3.0);
 	float red = 1.0 - step(0.3333, stripe);
 	float blue = step(0.6667, stripe);
 	vec3 mask = vec3(1.0 - look.k.y) + look.k.y * vec3(red, 1.0 - red - blue, blue);

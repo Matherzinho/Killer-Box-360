@@ -144,6 +144,13 @@ int main(int argc, char **argv)
 	if (!ide_open(argv[3], NULL, game.cyls, game.heads, game.secs, game.serial_offset)) { printf("no disk\n"); return 1; }
 	if (!sound_init("")) printf("no sound\n");
 	hw.dsw = 0xfffff1ff;
+	for (int i = 6; i < argc; i++)
+		if (!strncmp(argv[i], "difficulty=", 11)) {
+			extern int adjust_difficulty(void);
+			extern bool adjust_set_difficulty(int);
+			const int was = adjust_difficulty();
+			printf("difficulty was %d, set %d: %d, now %d\n", was, atoi(argv[i] + 11), adjust_set_difficulty(atoi(argv[i] + 11)), adjust_difficulty());
+		}
 	jit_verify = verify;
 	jit_chain = !nochain;
 	if (!interp) jit_init();
@@ -173,6 +180,9 @@ int main(int argc, char **argv)
 		if (f % 20 == 0) {
 			const uint64_t h = ki_hash();
 			printf("ki360 hash %d: %016llx audio 0 cycles %llu pc %08x\n", f, (unsigned long long)h, (unsigned long long)cpu.cycles, (unsigned)cpu.pc);
+			if (game.health_p1)
+				printf("ki360 health %d: %u %u, clock %u%u\n", f, ram2[game.health_p1], ram2[game.health_p1 + game.health_step],
+					ram2[game.timer_tens], ram2[game.timer_ones]);
 		}
 		if (dump_every && f % dump_every == 0) {
 			char path[128];

@@ -764,11 +764,31 @@ static bool gen_cop1(uint32_t op, uint32_t pc, bool dl)
 	}
 	if (o != 0x11) return false;
 	const bool sgl = fmt == 0x10, dbl = fmt == 0x11;
-	bool ok = fmt == 0x00 || fmt == 0x04;
-	if (sgl || dbl) ok = fn <= 0x03 || (fn >= 0x05 && fn <= 0x07) || fn >= 0x30 || (sgl && fn == 0x21) || (dbl && fn == 0x20);
+	bool ok = fmt == 0x00 || fmt == 0x04 || (fmt == 0x14 && (fn == 0x20 || fn == 0x21));
+	if (sgl || dbl) ok = fn <= 0x07 || fn == 0x0d || fn == 0x24 || fn >= 0x30 || (sgl && fn == 0x21) || (dbl && fn == 0x20);
 	if (!ok) return false;
-	uint32_t *guard = fpu_guard();
-	if (fmt == 0x00) {                       // MFC1
+	uint32_t *guard = fpu_guard(), *guard_rm = NULL;
+	if ((sgl || dbl) && fn == 0x24) {        // CVT.W by FCR31's rounding: here only to nearest, the host's own
+		lwz(S3, RCPU, (int)offsetof(cpu_t, fcr31));
+		andi_(S3, S3, 3);
+		guard_rm = bc_later(BO_F, CR_EQ);
+	}
+	if (fmt == 0x14) {                       // CVT.S.W, CVT.D.W: through memory, as the compiler does it (fcfid)
+		static uint64_t scratch;
+		lwz(S3, RCPU, fslot((int)fs));
+		extsw(S3, S3);
+		load_imm32(S4, (uint32_t)(uintptr_t)&scratch);
+		std_(S3, S4, 0);
+		lfd(1, S4, 0);
+		fx(1, 1, 846);                       // fcfid
+		if (fn == 0x20) { fx(1, 1, 12); stfs(1, RCPU, fslot((int)fd)); }
+		else stfd(1, RCPU, dslot((int)fd));
+	} else if ((sgl || dbl) && (fn == 0x0d || fn == 0x24)) {   // TRUNC.W, CVT.W: the word into the low half, by stfiwx
+		if (sgl) lfs(1, RCPU, fslot((int)fs)); else lfd(1, RCPU, dslot((int)fs));
+		fx(1, 1, fn == 0x0d ? 15 : 14);      // fctiwz, fctiw
+		addi(S4, RCPU, fslot((int)fd));
+		X(1, 0, S4, 983);                    // stfiwx
+	} else if (fmt == 0x00) {                // MFC1
 		const int d = dst((int)ft);
 		lwz(d, RCPU, fslot((int)fs));
 		extsw(d, d);
@@ -800,6 +820,7 @@ static bool gen_cop1(uint32_t op, uint32_t pc, bool dl)
 			case 0x01: fa(A, 1, 1, 2, 0, 20); break;
 			case 0x02: fa(A, 1, 1, 0, 2, 25); break;
 			case 0x03: fa(A, 1, 1, 2, 0, 18); break;
+			case 0x04: fa(A, 1, 0, 1, 0, 22); break;   // fsqrts, fsqrt: the compiler's own for sqrtf and sqrt
 			case 0x05: fx(1, 1, 264); break;
 			case 0x07: fx(1, 1, 40); break;
 			case 0x20: fx(1, 1, 12); break;  // CVT.S.D: frsp
@@ -810,6 +831,7 @@ static bool gen_cop1(uint32_t op, uint32_t pc, bool dl)
 		}
 	}
 	add_stub(guard, ST_OP, dl ? 1 : 0, 0, pc, op, g.p);
+	if (guard_rm) add_stub(guard_rm, ST_OP, dl ? 1 : 0, 0, pc, op, g.p);
 	return true;
 }
 
@@ -1275,7 +1297,18 @@ static void do_flush(void)
 	if (!jit_chain && g.p == g.code_start) xsdk_log_write("jit: pool reused, under Xenia that isn't safe");
 }
 
+static void *compile_block(uint32_t pc);
+
+// Timed, for the log: translating a fight's code the first time it runs is what the loads before it cost.
 static void *compile(uint32_t pc)
+{
+	const uint64_t t0 = __builtin_ppc_get_timebase();
+	void *code = compile_block(pc);
+	jit_stats.compile_ticks += __builtin_ppc_get_timebase() - t0;
+	return code;
+}
+
+static void *compile_block(uint32_t pc)
 {
 	if ((size_t)(g.pool_end - g.p) < pool_guard) do_flush();
 	uint32_t *start = g.p;

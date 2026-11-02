@@ -439,4 +439,90 @@ sub("src/main.c", '''            sound_acc %= 10;
     }
 }
 ''')
+
+# ki360 test 9: the whole CHD into memory, a megabyte at a time while the disk's core has nothing asked of it, so the loads
+# before a fight stop waiting on the USB stick for each 4 KB hunk.
+sub("src/third_party/libchdr/src/libchdr_chd.c", '''/*-------------------------------------------------
+    chd_open - open a CHD file by
+    filename
+-------------------------------------------------*/
+''', '''/* ki360: a copy of the whole file made elsewhere, from now on read in its place; the CHD frees it when closed */
+CHD_EXPORT void chd_use_file_cache(chd_file *chd, uint8_t *cache, uint64_t size)
+{
+	if (chd->file_cache == NULL && size == chd->file_size)
+		chd->file_cache = cache;
+}
+
+/*-------------------------------------------------
+    chd_open - open a CHD file by
+    filename
+-------------------------------------------------*/
+''')
+sub("src/ide.c", '''        chd_error e = chd_open(path, CHD_OPEN_READ, NULL, &chd);
+        if (e != CHDERR_NONE) { fprintf(stderr, "%s: %s\\n", path, chd_error_string(e)); chd = NULL; return false; }
+''', '''        chd_error e = chd_open(path, CHD_OPEN_READ, NULL, &chd);
+        if (e != CHDERR_NONE) { fprintf(stderr, "%s: %s\\n", path, chd_error_string(e)); chd = NULL; return false; }
+#ifdef KI_XBOX
+        snprintf(chd_path, sizeof chd_path, "%s", path);
+#endif
+''')
+sub("src/ide.c", '''static bool ide_async;
+uint64_t ide_wait_ticks;
+''', '''static bool ide_async;
+uint64_t ide_wait_ticks;
+static char chd_path[4096];
+void chd_use_file_cache(chd_file *chd, uint8_t *cache, uint64_t size);
+bool ide_preload = true;                 // the whole CHD into memory, on the disk's core
+volatile int ide_preload_state;          // 0 not begun, 1 reading, 2 all in memory, 3 not possible
+volatile uint64_t ide_preload_ticks;     // timebase ticks it took
+volatile uint32_t ide_preload_mb;
+static struct { FILE *f; uint8_t *buf; uint64_t size, done, began; } pl;
+
+// A megabyte more of the CHD into memory; true while there's more to read.
+static bool preload_step(void)
+{
+    if (ide_preload_state >= 2) return false;
+    if (ide_preload_state == 0) {
+        ide_preload_state = 3;
+        if (!chd || !ide_preload) return false;
+        pl.f = fopen(chd_path, "rb");
+        if (!pl.f) return false;
+        fseek(pl.f, 0, SEEK_END);
+        const long n = ftell(pl.f);
+        fseek(pl.f, 0, SEEK_SET);
+        pl.buf = n > 0 ? malloc((size_t)n) : NULL;
+        if (!pl.buf) { fclose(pl.f); return false; }
+        pl.size = (uint64_t)n;
+        pl.done = 0;
+        pl.began = __builtin_ppc_get_timebase();
+        ide_preload_state = 1;
+    }
+    const uint64_t left = pl.size - pl.done, want = left < (1u << 20) ? left : (1u << 20);
+    const size_t got = fread(pl.buf + pl.done, 1, (size_t)want, pl.f);
+    pl.done += got;
+    if (got == want && pl.done < pl.size) return true;
+    fclose(pl.f);
+    if (pl.done == pl.size) {
+        chd_use_file_cache(chd, pl.buf, pl.size);     // read by this thread only, so nothing else sees the switch
+        ide_preload_mb = (uint32_t)(pl.size >> 20);
+        ide_preload_ticks = __builtin_ppc_get_timebase() - pl.began;
+        ide_preload_state = 2;
+    } else {
+        free(pl.buf);
+        ide_preload_state = 3;
+    }
+    return false;
+}
+''')
+sub("src/ide.c", '''        const uint32_t r = pf_r;
+        if (r == pf_w) {
+            if (*stop) return;
+            PF_SPIN();
+            continue;
+        }''', '''        const uint32_t r = pf_r;
+        if (r == pf_w) {
+            if (*stop) return;
+            if (!preload_step()) PF_SPIN();
+            continue;
+        }''')
 print("ok")

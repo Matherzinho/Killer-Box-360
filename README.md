@@ -3,7 +3,7 @@
 Port para Xbox 360 feito por **Matherzin**, baseado no [UltraCombo](https://github.com/thefixinhixon/UltraCombo) (MIT).
 Xbox 360 port by **Matherzin**, based on UltraCombo.
 
-**Estado / Status:** teste 6, em andamento. Veja [docs/STATUS.md](docs/STATUS.md).
+**Versão / Version:** 1.0. Detalhes técnicos / technical notes: [docs/STATUS.md](docs/STATUS.md).
 
 ## Português
 
@@ -36,8 +36,17 @@ sair e todas as opções.
 
 ### Opções
 
-No menu de escolha, Y abre as opções: dificuldade, sangue, golpes finais, créditos, treino, filtro (bilinear nítido, pixels nítidos,
-bilinear comum, Catmull-Rom, Scale3x), proporção, scanlines, FPS, botões, vibração, volume e início rápido. Ficam em `ki_opcoes.cfg`, ao lado do `.xex`.
+No menu de escolha, Y abre as opções: idioma (português, inglês, espanhol, italiano e francês; na primeira vez, o do console),
+dificuldade, sangue, golpes finais, créditos, treino, filtro (bilinear nítido, pixels nítidos, bilinear comum, Catmull-Rom, Scale3x),
+proporção, scanlines, FPS, botões, vibração, volume e início rápido. Ficam em `ki_opcoes.cfg`, ao lado do `.xex`.
+
+A máquina original só lê a dificuldade quando é ligada: trocá-la durante o jogo recomeça o jogo, já com o nível novo.
+
+Com scanlines, deixe o console em **720p** (Configurações > Sistema > Configurações do console > Tela). Em 1080p o console estica
+os 720p do port e as linhas ficam com espessuras alternadas.
+
+O disco (`.chd`) inteiro vai para a memória em segundo plano, logo depois que o jogo abre, para as cargas antes das lutas não
+esperarem o pendrive.
 
 ### Menu com imagem
 
@@ -101,8 +110,17 @@ the options.
 
 ### Options
 
-In the choice of game, Y opens the options: difficulty, blood, finishing moves, credits, training, filter (sharp bilinear, sharp
-pixels, plain bilinear, Catmull-Rom, Scale3x), aspect, scanlines, FPS, buttons, rumble, volume and quick start. They're kept in `ki_opcoes.cfg`, beside the `.xex`.
+In the choice of game, Y opens the options: language (Portuguese, English, Spanish, Italian and French; the console's at first),
+difficulty, blood, finishing moves, credits, training, filter (sharp bilinear, sharp pixels, plain bilinear, Catmull-Rom, Scale3x),
+aspect, scanlines, FPS, buttons, rumble, volume and quick start. They're kept in `ki_opcoes.cfg`, beside the `.xex`.
+
+The original board reads its difficulty only when it's switched on: changing it in the game starts the game over at the new level.
+
+With scanlines, set the console to **720p** (Settings > System > Console Settings > Display). At 1080p the console stretches the
+port's 720p and the lines alternate in thickness.
+
+The whole disk (`.chd`) goes into memory in the background just after the game opens, so the loads before a fight don't wait on
+the USB stick.
 
 ### Picture menu
 

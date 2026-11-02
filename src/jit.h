@@ -15,6 +15,7 @@ extern bool jit_bulk;
 typedef struct {
 	uint64_t blocks, flushes, code_bytes, slow_loads, slow_stores, ops, enters, disk_words;
 	uint64_t verified, skipped, mismatches;
+	uint64_t compile_ticks;                  // timebase ticks spent translating
 	uint64_t op_count[64];
 } jit_stats_t;
 extern jit_stats_t jit_stats;

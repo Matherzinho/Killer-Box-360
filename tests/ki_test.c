@@ -211,6 +211,9 @@ int main(int argc, char **argv)
 		if (jit_stats.op_count[i]) n += snprintf(ops + n, sizeof ops - (size_t)n, " %02x:%llu", i, (unsigned long long)jit_stats.op_count[i]);
 	printf("interpreted by opcode:%s\n", ops);
 	printf("status %08llx\n", (unsigned long long)cpu.cp0[CP0_STATUS]);
+	extern volatile int ide_preload_state;
+	extern volatile uint32_t ide_preload_mb;
+	printf("preload state %d, %u MB\n", ide_preload_state, (unsigned)ide_preload_mb);
 	extern void jit_hot_report(void);
 	jit_hot_report();
 	extern void jit_verified_report(void);

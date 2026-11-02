@@ -10,6 +10,11 @@
 #include "cpu.h"
 #include "game.h"
 #include "ide.h"
+// ide.c, on the disk's core: the whole CHD read into memory while it has nothing else to do.
+extern bool ide_preload;
+extern volatile int ide_preload_state;
+extern volatile uint64_t ide_preload_ticks;
+extern volatile uint32_t ide_preload_mb;
 #include "jit.h"
 #include "KillerInstinct_shaders.h"
 #include "mem.h"
@@ -66,8 +71,8 @@ static int flag_file(const char *name, int if_absent)
 // ---- the options: ki_opcoes.cfg beside the .xex, key=value, chosen in the menu ----
 enum { O_LANGUAGE, O_DIFFICULTY, O_BLOOD, O_BLOOD_COLOUR, O_FINISHING, O_COINS, O_DEMO_SOUND, O_TRAINING, O_FILTER, O_WIDE, O_LINES, O_FPS,
 	O_LAYOUT, O_RUMBLE, O_VOLUME, O_FAST_BOOT, OPTIONS };
-enum { LANG_PT, LANG_EN, LANG_ES, LANGS };
-static const char *const names_language[] = { "Portugu\xc3\xaas", "English", "Espa\xc3\xb1ol" };
+enum { LANG_PT, LANG_EN, LANG_ES, LANG_IT, LANG_FR, LANGS };
+static const char *const names_language[] = { "Portugu\xc3\xaas", "English", "Espa\xc3\xb1ol", "Italiano", "Fran\xc3\xa7""ais" };
 static const char *const names_yes_no[] = { "N\xc3\xa3o", "Sim" };
 static const char *const names_difficulty[] = { "N\xc3\xa3o mudar", "Muito f\xc3\xa1""cil", "F\xc3\xa1""cil", "M\xc3\xa9""dio", "Dif\xc3\xad""cil", "Muito dif\xc3\xad""cil" };
 static const char *const names_blood[] = { "Nenhum", "Pouco", "M\xc3\xa9""dio", "Muito" };
@@ -98,61 +103,71 @@ static const struct { const char *key, *label; int start, count; const char *con
 };
 static int opt[OPTIONS];
 
-// The screens' words: Portuguese, English, Spanish. Each text is looked up by its Portuguese; one not here stays as it is.
+// The screens' words: Portuguese, English, Spanish, Italian, French. Each text is looked up by its Portuguese; one not here
+// stays as it is. A hex escape runs on through any letter a-f, hence the "" after each one that a hex digit follows.
 static const char *const words[][LANGS] = {
-	{ "Idioma", "Language", "Idioma" },
-	{ "Dificuldade", "Difficulty", "Dificultad" },
-	{ "Sangue", "Blood", "Sangre" },
-	{ "Cor do sangue (KI1)", "Blood colour (KI1)", "Color de la sangre (KI1)" },
-	{ "Golpes finais", "Finishing moves", "Golpes finales" },
-	{ "Cr\xc3\xa9""ditos", "Credits", "Cr\xc3\xa9""ditos" },
-	{ "Som na demonstra\xc3\xa7\xc3\xa3o", "Sound in the demo", "Sonido en la demostraci\xc3\xb3n" },
-	{ "Treino: vida volta, tempo para", "Training: endless health/time", "Pr\xc3\xa1""ctica: vida/reloj infinitos" },
-	{ "Filtro da imagem", "Picture filter", "Filtro de imagen" },
-	{ "Propor\xc3\xa7\xc3\xa3o", "Aspect ratio", "Proporci\xc3\xb3n" },
-	{ "Mostrar FPS", "Show FPS", "Mostrar FPS" },
-	{ "Socos / chutes", "Punches / kicks", "Pu\xc3\xb1""etazos / patadas" },
-	{ "Vibrar ao apanhar", "Rumble when hit", "Vibrar al recibir golpes" },
-	{ "Volume", "Volume", "Volumen" },
-	{ "In\xc3\xad""cio r\xc3\xa1pido", "Quick start", "Inicio r\xc3\xa1pido" },
-	{ "N\xc3\xa3o", "No", "No" },
-	{ "Sim", "Yes", "S\xc3\xad" },
-	{ "N\xc3\xa3o mudar", "Don't change", "No cambiar" },
-	{ "Muito f\xc3\xa1""cil", "Very easy", "Muy f\xc3\xa1""cil" },
-	{ "F\xc3\xa1""cil", "Easy", "F\xc3\xa1""cil" },
-	{ "M\xc3\xa9""dio", "Medium", "Medio" },
-	{ "Dif\xc3\xad""cil", "Hard", "Dif\xc3\xad""cil" },
-	{ "Muito dif\xc3\xad""cil", "Very hard", "Muy dif\xc3\xad""cil" },
-	{ "Nenhum", "None", "Nada" },
-	{ "Pouco", "A little", "Poca" },
-	{ "Muito", "A lot", "Mucha" },
-	{ "Vermelho", "Red", "Roja" },
-	{ "Branco", "White", "Blanca" },
-	{ "Jogo livre", "Free play", "Juego libre" },
-	{ "Com fichas (Back)", "Coins (Back)", "Con fichas (Back)" },
-	{ "Bilinear n\xc3\xadtido", "Sharp bilinear", "Bilineal n\xc3\xadtido" },
-	{ "Pixels n\xc3\xadtidos", "Sharp pixels", "P\xc3\xadxeles n\xc3\xadtidos" },
-	{ "Bilinear comum", "Plain bilinear", "Bilineal com\xc3\xban" },
-	{ "Leves", "Light", "Leves" },
-	{ "M\xc3\xa9""dias", "Medium", "Medias" },
-	{ "Fortes", "Strong", "Fuertes" },
-	{ "Continuar", "Resume", "Continuar" },
-	{ "Escolher outro jogo", "Choose another game", "Elegir otro juego" },
-	{ "Sair do jogo", "Quit the game", "Salir del juego" },
-	{ "Op\xc3\xa7\xc3\xb5""es", "Options", "Opciones" },
-	{ "Y: Op\xc3\xa7\xc3\xb5""es", "Y: Options", "Y: Opciones" },
-	{ "Port feito por Matherzin, baseado no UltraCombo", "Port by Matherzin, based on UltraCombo", "Port hecho por Matherzin, basado en UltraCombo" },
+	{ "Idioma", "Language", "Idioma", "Lingua", "Langue" },
+	{ "Dificuldade", "Difficulty", "Dificultad", "Difficolt\xc3\xa0", "Difficult\xc3\xa9" },
+	{ "Sangue", "Blood", "Sangre", "Sangue", "Sang" },
+	{ "Cor do sangue (KI1)", "Blood colour (KI1)", "Color de la sangre (KI1)", "Colore del sangue (KI1)", "Couleur du sang (KI1)" },
+	{ "Golpes finais", "Finishing moves", "Golpes finales", "Mosse finali", "Coups de gr\xc3\xa2""ce" },
+	{ "Cr\xc3\xa9""ditos", "Credits", "Cr\xc3\xa9""ditos", "Crediti", "Cr\xc3\xa9""dits" },
+	{ "Som na demonstra\xc3\xa7\xc3\xa3o", "Sound in the demo", "Sonido en la demostraci\xc3\xb3n", "Suono nella demo", "Son pendant la d\xc3\xa9mo" },
+	{ "Treino: vida volta, tempo para", "Training: endless health/time", "Pr\xc3\xa1""ctica: vida/reloj infinitos",
+	  "Allenamento: vita/tempo infiniti", "Entra\xc3\xaenement: vie/temps infinis" },
+	{ "Filtro da imagem", "Picture filter", "Filtro de imagen", "Filtro immagine", "Filtre d'image" },
+	{ "Propor\xc3\xa7\xc3\xa3o", "Aspect ratio", "Proporci\xc3\xb3n", "Proporzioni", "Format d'image" },
+	{ "Mostrar FPS", "Show FPS", "Mostrar FPS", "Mostra FPS", "Afficher les FPS" },
+	{ "Socos / chutes", "Punches / kicks", "Pu\xc3\xb1""etazos / patadas", "Pugni / calci", "Poings / pieds" },
+	{ "Vibrar ao apanhar", "Rumble when hit", "Vibrar al recibir golpes", "Vibra quando colpito", "Vibrer si touch\xc3\xa9" },
+	{ "Volume", "Volume", "Volumen", "Volume", "Volume" },
+	{ "In\xc3\xad""cio r\xc3\xa1pido", "Quick start", "Inicio r\xc3\xa1pido", "Avvio rapido", "D\xc3\xa9marrage rapide" },
+	{ "N\xc3\xa3o", "No", "No", "No", "Non" },
+	{ "Sim", "Yes", "S\xc3\xad", "S\xc3\xac", "Oui" },
+	{ "N\xc3\xa3o mudar", "Don't change", "No cambiar", "Non cambiare", "Ne pas changer" },
+	{ "Muito f\xc3\xa1""cil", "Very easy", "Muy f\xc3\xa1""cil", "Molto facile", "Tr\xc3\xa8s facile" },
+	{ "F\xc3\xa1""cil", "Easy", "F\xc3\xa1""cil", "Facile", "Facile" },
+	{ "M\xc3\xa9""dio", "Medium", "Medio", "Medio", "Moyen" },
+	{ "Dif\xc3\xad""cil", "Hard", "Dif\xc3\xad""cil", "Difficile", "Difficile" },
+	{ "Muito dif\xc3\xad""cil", "Very hard", "Muy dif\xc3\xad""cil", "Molto difficile", "Tr\xc3\xa8s difficile" },
+	{ "Nenhum", "None", "Nada", "Nessuno", "Aucun" },
+	{ "Pouco", "A little", "Poca", "Poco", "Peu" },
+	{ "Muito", "A lot", "Mucha", "Molto", "Beaucoup" },
+	{ "Vermelho", "Red", "Roja", "Rosso", "Rouge" },
+	{ "Branco", "White", "Blanca", "Bianco", "Blanc" },
+	{ "Jogo livre", "Free play", "Juego libre", "Gioco libero", "Jeu libre" },
+	{ "Com fichas (Back)", "Coins (Back)", "Con fichas (Back)", "A gettoni (Back)", "Avec cr\xc3\xa9""dits (Back)" },
+	{ "Bilinear n\xc3\xadtido", "Sharp bilinear", "Bilineal n\xc3\xadtido", "Bilineare nitido", "Bilin\xc3\xa9""aire net" },
+	{ "Pixels n\xc3\xadtidos", "Sharp pixels", "P\xc3\xadxeles n\xc3\xadtidos", "Pixel nitidi", "Pixels nets" },
+	{ "Bilinear comum", "Plain bilinear", "Bilineal com\xc3\xban", "Bilineare semplice", "Bilin\xc3\xa9""aire simple" },
+	{ "Leves", "Light", "Leves", "Leggere", "L\xc3\xa9g\xc3\xa8res" },
+	{ "M\xc3\xa9""dias", "Medium", "Medias", "Medie", "Moyennes" },
+	{ "Fortes", "Strong", "Fuertes", "Forti", "Fortes" },
+	{ "Continuar", "Resume", "Continuar", "Riprendi", "Reprendre" },
+	{ "Escolher outro jogo", "Choose another game", "Elegir otro juego", "Scegli un altro gioco", "Choisir un autre jeu" },
+	{ "Sair do jogo", "Quit the game", "Salir del juego", "Esci dal gioco", "Quitter le jeu" },
+	{ "Op\xc3\xa7\xc3\xb5""es", "Options", "Opciones", "Opzioni", "Options" },
+	{ "Y: Op\xc3\xa7\xc3\xb5""es", "Y: Options", "Y: Opciones", "Y: Opzioni", "Y: Options" },
+	{ "Port feito por Matherzin, baseado no UltraCombo", "Port by Matherzin, based on UltraCombo", "Port hecho por Matherzin, basado en UltraCombo",
+	  "Port di Matherzin, basato su UltraCombo", "Port par Matherzin, bas\xc3\xa9 sur UltraCombo" },
 	{ "Direcional: escolher e mudar     B: voltar e guardar     X: tudo como vem de f\xc3\xa1""brica\n"
-	  "Dificuldade, sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. O resto, na hora.",
+	  "Sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. A dificuldade recome\xc3\xa7""a o jogo.",
 	  "D-pad: choose and change     B: back and save     X: everything as it came from the factory\n"
-	  "Difficulty, blood, finishing moves, credits and demo sound apply when the game opens. The rest, right away.",
+	  "Blood, finishing moves, credits and demo sound apply when the game opens. Difficulty starts the game over.",
 	  "Cruceta: elegir y cambiar     B: volver y guardar     X: todo como viene de f\xc3\xa1""brica\n"
-	  "Dificultad, sangre, golpes finales, cr\xc3\xa9""ditos y demostraci\xc3\xb3n valen al abrir el juego. El resto, al momento." },
-	{ "Carregando...", "Loading...", "Cargando..." },
-	{ "Nova dificuldade: o jogo recome\xc3\xa7""a...", "New difficulty: the game starts over...", "Nueva dificultad: el juego vuelve a empezar..." },
-	{ "Killer Instinct no Xbox 360", "Killer Instinct on Xbox 360", "Killer Instinct en Xbox 360" },
-	{ "Back + Start: sair", "Back + Start: quit", "Back + Start: salir" },
-	{ "O disco do jogo nao pode ser lido. Veja o LEIA-ME.", "The game's disk can't be read. See the README.", "No se puede leer el disco del juego. Mira el L\xc3\x89""AME." },
+	  "Sangre, golpes finales, cr\xc3\xa9""ditos y demostraci\xc3\xb3n valen al abrir el juego. La dificultad reinicia el juego.",
+	  "Croce: scegli e cambia     B: indietro e salva     X: tutto come di fabbrica\n"
+	  "Sangue, mosse finali, crediti e demo valgono all'avvio del gioco. La difficolt\xc3\xa0 riavvia il gioco.",
+	  "Croix : choisir et changer     B : retour et sauvegarde     X : r\xc3\xa9glages d'usine\n"
+	  "Sang, coups de gr\xc3\xa2""ce, cr\xc3\xa9""dits et d\xc3\xa9mo valent au lancement du jeu. La difficult\xc3\xa9 relance le jeu." },
+	{ "Carregando...", "Loading...", "Cargando...", "Caricamento...", "Chargement..." },
+	{ "Nova dificuldade: o jogo recome\xc3\xa7""a...", "New difficulty: the game starts over...", "Nueva dificultad: el juego vuelve a empezar...",
+	  "Nuova difficolt\xc3\xa0: il gioco ricomincia...", "Nouvelle difficult\xc3\xa9 : le jeu recommence..." },
+	{ "Killer Instinct no Xbox 360", "Killer Instinct on Xbox 360", "Killer Instinct en Xbox 360", "Killer Instinct su Xbox 360", "Killer Instinct sur Xbox 360" },
+	{ "Back + Start: sair", "Back + Start: quit", "Back + Start: salir", "Back + Start: esci", "Back + Start : quitter" },
+	{ "O disco do jogo nao pode ser lido. Veja o LEIA-ME.", "The game's disk can't be read. See the README.",
+	  "No se puede leer el disco del juego. Mira el README.", "Impossibile leggere il disco del gioco. Vedi il README.",
+	  "Impossible de lire le disque du jeu. Voir le README." },
 	{ "Nenhum jogo encontrado nesta pasta.\n\n"
 	  "Coloque aqui, dos seus proprios arquivos do MAME:\n"
 	  "  kinst.zip  e  kinst\\kinst.chd   (Killer Instinct)\n"
@@ -167,7 +182,17 @@ static const char *const words[][LANGS] = {
 	  "Pon aqu\xc3\xad, de tus propios archivos de MAME:\n"
 	  "  kinst.zip  y  kinst\\kinst.chd   (Killer Instinct)\n"
 	  "  kinst2.zip y  kinst2\\kinst2.chd (Killer Instinct 2)\n\n"
-	  "Mira el L\xc3\x89""AME.  Back + Start: salir" },
+	  "Mira el README.  Back + Start: salir",
+	  "Nessun gioco in questa cartella.\n\n"
+	  "Metti qui, dai tuoi file di MAME:\n"
+	  "  kinst.zip  e  kinst\\kinst.chd   (Killer Instinct)\n"
+	  "  kinst2.zip e  kinst2\\kinst2.chd (Killer Instinct 2)\n\n"
+	  "Vedi il README.  Back + Start: esci",
+	  "Aucun jeu dans ce dossier.\n\n"
+	  "Mettez ici, depuis vos propres fichiers MAME :\n"
+	  "  kinst.zip  et  kinst\\kinst.chd   (Killer Instinct)\n"
+	  "  kinst2.zip et  kinst2\\kinst2.chd (Killer Instinct 2)\n\n"
+	  "Voir le README.  Back + Start : quitter" },
 };
 
 static const char *T(const char *pt)
@@ -182,8 +207,13 @@ static const char *T(const char *pt)
 // The console's own language at first, English for one the menu doesn't have.
 static int console_language(void)
 {
-	const uint32_t l = xsdk_system_language();
-	return l == XSDK_LANGUAGE_PORTUGUESE ? LANG_PT : l == XSDK_LANGUAGE_SPANISH ? LANG_ES : LANG_EN;
+	switch (xsdk_system_language()) {
+	case XSDK_LANGUAGE_PORTUGUESE: return LANG_PT;
+	case XSDK_LANGUAGE_SPANISH: return LANG_ES;
+	case XSDK_LANGUAGE_ITALIAN: return LANG_IT;
+	case XSDK_LANGUAGE_FRENCH: return LANG_FR;
+	default: return LANG_EN;
+	}
 }
 
 static void options_defaults(void)
@@ -825,8 +855,7 @@ static int options_screen(XsdkTexture *back, bool in_game)
 			}
 			xsdk_text_draw(100, 662, 1, 0xffc0c0c0, T(
 				"Direcional: escolher e mudar     B: voltar e guardar     X: tudo como vem de f\xc3\xa1""brica\n"
-				"Dificuldade, sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. O resto, na hora.")
-				);
+				"Sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. A dificuldade recome\xc3\xa7""a o jogo."));
 			menu_end(address);
 		}
 		if (menu_test && menu_keys_done()) {
@@ -1101,6 +1130,7 @@ int main(void)
 	}
 	xsdk_log_write("ki360: sound board %s", sound_async ? "on its own core" : "on the game's thread");
 	HANDLE ide_h = 0;
+	ide_preload = flag_file("ki_nopreload.txt", 0) == 0;
 	if (flag_file("ki_idesync.txt", 0) == 0 && ide_async_begin() &&
 		!NT_SUCCESS(xsdk_thread_create_on(&ide_h, 0, ide_thread, NULL, 1))) ide_async_end();
 	xsdk_log_write("ki360: disk %s, blocks of %u bytes, copies of the data port %s", ide_is_async() ? "on its own core" : "on the game's thread",
@@ -1111,7 +1141,8 @@ int main(void)
 	uint32_t frame = 0;
 	uint64_t run_t = 0, upload_t = 0, audio_t = 0, last_report = ticks(), flush_t = 0, show_t = 0, dsp_last = 0, disk_last = 0, run_longest = 0;
 	uint32_t credit_frames = 480, start_hold = 0, last_b = 0;
-	bool wait_release = false, other_game = false, restart = false;
+	bool wait_release = false, other_game = false, restart = false, preload_logged = false;
+	uint64_t longest_compile = 0, longest_disk = 0, compile_last = 0;
 	const uint64_t boot_began = ticks();
 	uint64_t fps_last = boot_began;
 	jit_stats_t last = jit_stats;
@@ -1160,11 +1191,19 @@ int main(void)
 			if (action == PAUSE_QUIT) break;
 		}
 		if (opt[O_TRAINING] || test_training) training_apply();
-		const uint64_t t0 = ticks();
+		const uint64_t t0 = ticks(), compile_before = jit_stats.compile_ticks, disk_before = ide_wait_ticks;
 		run_frame();
 		const uint64_t run_now = ticks() - t0;
 		run_t += run_now;
-		if (run_now > run_longest) run_longest = run_now;
+		if (run_now > run_longest) {
+			run_longest = run_now;
+			longest_compile = jit_stats.compile_ticks - compile_before;
+			longest_disk = ide_wait_ticks - disk_before;
+		}
+		if (ide_preload_state == 2 && !preload_logged) {
+			preload_logged = true;
+			xsdk_log_write("ki360: the disk's %u MB in memory, read in %.1f s", (unsigned)ide_preload_mb, (double)ide_preload_ticks / TICKS_MS / 1000.0);
+		}
 		const uint64_t t1 = ticks();
 		const bool skipping = frame <= boot_skip;
 		feed_audio(skipping);
@@ -1210,9 +1249,12 @@ int main(void)
 				(unsigned)ps_st.missed, (unsigned)audio_underruns);
 			dsp_last = sound_busy;
 			show_t = 0;
-			xsdk_log_write("ki360: longest emulation of a frame %.2f ms, waiting for the disk %.2f ms a frame, disk words copied %llu",
-				(double)run_longest / TICKS_MS, (double)(ide_wait_ticks - disk_last) / TICKS_MS / 600, (unsigned long long)jit_stats.disk_words);
+			xsdk_log_write("ki360: longest emulation of a frame %.2f ms (translating %.2f, waiting for the disk %.2f), waiting for the disk %.2f ms a frame, translating %.2f ms a frame, disk words copied %llu",
+				(double)run_longest / TICKS_MS, (double)longest_compile / TICKS_MS, (double)longest_disk / TICKS_MS,
+				(double)(ide_wait_ticks - disk_last) / TICKS_MS / 600, (double)(jit_stats.compile_ticks - compile_last) / TICKS_MS / 600,
+				(unsigned long long)jit_stats.disk_words);
 			disk_last = ide_wait_ticks;
+			compile_last = jit_stats.compile_ticks;
 			// A disk with no valid settings yet: when the game has written them, the choice goes in, for the next time it opens.
 			const int difficulty_now = adjust_difficulty();
 			xsdk_log_write("ki360: difficulty now %d of 5", difficulty_now);

@@ -1,5 +1,6 @@
 // ki360: Killer Instinct and Killer Instinct 2 on the Xbox 360, from the player's own files.
 // Port para Xbox 360 feito por Matherzin, baseado no UltraCombo (MIT).
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -81,7 +82,8 @@ static const char *const names_wide[] = { "4:3", "16:9" };
 static const char *const names_lines[] = { "N\xc3\xa3o", "Leves", "M\xc3\xa9""dias", "Fortes", "CRT" };
 static const char *const names_layout[] = { "X Y RB / A B RT", "A B RT / X Y RB", "X Y LT / A B RT" };
 static const char *const names_buttons[] = { "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Nenhum" };
-static const char *const names_volume[] = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
+static const char *const names_volume[] = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%",
+	"110%", "120%", "130%", "140%", "150%", "160%", "170%", "180%", "190%", "200%" };
 static const struct { const char *key, *label; int start, count; const char *const *names; } option_info[OPTIONS] = {
 	[O_LANGUAGE] = { "idioma", "Idioma", 0, LANGS, names_language },
 	[O_DIFFICULTY] = { "dificuldade", "Dificuldade", 0, 6, names_difficulty },
@@ -97,7 +99,7 @@ static const struct { const char *key, *label; int start, count; const char *con
 	[O_FPS] = { "fps", "Mostrar FPS", 0, 2, names_yes_no },
 	[O_LAYOUT] = { "botoes", "Socos / chutes", 0, 3, names_layout },
 	[O_RUMBLE] = { "vibracao", "Vibrar ao apanhar", 0, 2, names_yes_no },
-	[O_VOLUME] = { "volume", "Volume", 10, 11, names_volume },
+	[O_VOLUME] = { "volume_jogo", "Volume", 15, 21, names_volume },
 	[O_FAST_BOOT] = { "inicio_rapido", "In\xc3\xad""cio r\xc3\xa1pido", 1, 2, names_yes_no },
 	[O_MAP_HQ] = { "soco_rapido", "Soco r\xc3\xa1pido", BTN_X, BUTTONS, names_buttons },
 	[O_MAP_HM] = { "soco_medio", "Soco m\xc3\xa9""dio", BTN_Y, BUTTONS, names_buttons },
@@ -526,7 +528,14 @@ static uint32_t audio_thread(void *unused)
 					audio_r = audio_r + 1;
 				} else audio_underruns++;
 			}
-			const float s = (last + (next - last) * (float)pos) * audio_gain;
+			float s = (last + (next - last) * (float)pos) * audio_gain;
+			// Above 100% the loud peaks would clip: past 0.75 they bend smoothly towards 1 instead.
+			const float m = s < 0.0f ? -s : s;
+			if (m > 0.75f) {
+				const float over = (m - 0.75f) / 0.25f;
+				const float bent = 0.75f + 0.25f * over / (1.0f + over);
+				s = s < 0.0f ? -bent : bent;
+			}
 			frame[XSDK_AUDIO_FRONT_LEFT * XSDK_AUDIO_FRAME_SAMPLES + i] = s;
 			frame[XSDK_AUDIO_FRONT_RIGHT * XSDK_AUDIO_FRAME_SAMPLES + i] = s;
 		}
@@ -534,11 +543,16 @@ static uint32_t audio_thread(void *unused)
 	}
 }
 
+static double sound_energy;              // the board's output in the log's window: its level (RMS) and samples
+static uint32_t sound_samples;
+
 static void feed_audio(bool discard)
 {
 	static int16_t tmp[8192];
 	audio_rate = (float)sound_rate_now();
 	int n = sound_fetch(tmp, 8192);
+	for (int i = 0; i < n; i++) { const double v = tmp[i]; sound_energy += v * v; }
+	sound_samples += (uint32_t)n;
 	if (discard) return;
 	for (int i = 0; i < n; i++) {
 		if (audio_w - audio_r >= AUDIO_RING) break;
@@ -1243,6 +1257,12 @@ int main(void)
 			preload_logged = true;
 			xsdk_log_write("ki360: the disk's %u MB in memory, read in %.1f s", (unsigned)ide_preload_mb, (double)ide_preload_ticks / TICKS_MS / 1000.0);
 		}
+		static bool unpack_logged;
+		if (ide_unpack_state >= 2 && !unpack_logged) {
+			unpack_logged = true;
+			xsdk_log_write("ki360: the disk unpacked into memory: %llu blocks in %.1f s (%s)", (unsigned long long)ide_unpack_count,
+				(double)ide_unpack_ticks / TICKS_MS / 1000.0, ide_unpack_state == 2 ? "done" : "not possible");
+		}
 		const uint64_t t1 = ticks();
 		const bool skipping = frame <= boot_skip;
 		feed_audio(skipping);
@@ -1287,6 +1307,10 @@ int main(void)
 				(double)upload_t / TICKS_MS / 600, (double)(show_t - upload_t) / TICKS_MS / 600, (double)(sound_busy - dsp_last) / TICKS_MS / 600,
 				(unsigned)ps_st.missed, (unsigned)audio_underruns);
 			dsp_last = sound_busy;
+			xsdk_log_write("ki360: sound level %.0f of 32768 (RMS), %u samples", sound_samples ? sqrt(sound_energy / sound_samples) : 0.0,
+				(unsigned)sound_samples);
+			sound_energy = 0;
+			sound_samples = 0;
 			show_t = 0;
 			xsdk_log_write("ki360: longest emulation of a frame %.2f ms (translating %.2f, waiting for the disk %.2f), waiting for the disk %.2f ms a frame, translating %.2f ms a frame, disk words copied %llu",
 				(double)run_longest / TICKS_MS, (double)longest_compile / TICKS_MS, (double)longest_disk / TICKS_MS,

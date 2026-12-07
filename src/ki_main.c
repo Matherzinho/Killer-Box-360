@@ -16,6 +16,7 @@ extern volatile int ide_preload_state;
 extern volatile uint64_t ide_preload_ticks;
 extern volatile uint32_t ide_preload_mb;
 #include "jit.h"
+#include "ki_options.h"
 #include "KillerInstinct_shaders.h"
 #include "mem.h"
 #include "rec.h"
@@ -69,9 +70,6 @@ static int flag_file(const char *name, int if_absent)
 }
 
 // ---- the options: ki_opcoes.cfg beside the .xex, key=value, chosen in the menu ----
-enum { O_LANGUAGE, O_DIFFICULTY, O_BLOOD, O_BLOOD_COLOUR, O_FINISHING, O_COINS, O_DEMO_SOUND, O_TRAINING, O_FILTER, O_WIDE, O_LINES, O_FPS,
-	O_LAYOUT, O_RUMBLE, O_VOLUME, O_FAST_BOOT, OPTIONS };
-enum { LANG_PT, LANG_EN, LANG_ES, LANG_IT, LANG_FR, LANGS };
 static const char *const names_language[] = { "Portugu\xc3\xaas", "English", "Espa\xc3\xb1ol", "Italiano", "Fran\xc3\xa7""ais" };
 static const char *const names_yes_no[] = { "N\xc3\xa3o", "Sim" };
 static const char *const names_difficulty[] = { "N\xc3\xa3o mudar", "Muito f\xc3\xa1""cil", "F\xc3\xa1""cil", "M\xc3\xa9""dio", "Dif\xc3\xad""cil", "Muito dif\xc3\xad""cil" };
@@ -82,6 +80,7 @@ static const char *const names_filter[] = { "Bilinear n\xc3\xadtido", "Pixels n\
 static const char *const names_wide[] = { "4:3", "16:9" };
 static const char *const names_lines[] = { "N\xc3\xa3o", "Leves", "M\xc3\xa9""dias", "Fortes", "CRT" };
 static const char *const names_layout[] = { "X Y RB / A B RT", "A B RT / X Y RB", "X Y LT / A B RT" };
+static const char *const names_buttons[] = { "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Nenhum" };
 static const char *const names_volume[] = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
 static const struct { const char *key, *label; int start, count; const char *const *names; } option_info[OPTIONS] = {
 	[O_LANGUAGE] = { "idioma", "Idioma", 0, LANGS, names_language },
@@ -100,6 +99,12 @@ static const struct { const char *key, *label; int start, count; const char *con
 	[O_RUMBLE] = { "vibracao", "Vibrar ao apanhar", 0, 2, names_yes_no },
 	[O_VOLUME] = { "volume", "Volume", 10, 11, names_volume },
 	[O_FAST_BOOT] = { "inicio_rapido", "In\xc3\xad""cio r\xc3\xa1pido", 1, 2, names_yes_no },
+	[O_MAP_HQ] = { "soco_rapido", "Soco r\xc3\xa1pido", BTN_X, BUTTONS, names_buttons },
+	[O_MAP_HM] = { "soco_medio", "Soco m\xc3\xa9""dio", BTN_Y, BUTTONS, names_buttons },
+	[O_MAP_HF] = { "soco_forte", "Soco forte", BTN_RB, BUTTONS, names_buttons },
+	[O_MAP_LQ] = { "chute_rapido", "Chute r\xc3\xa1pido", BTN_A, BUTTONS, names_buttons },
+	[O_MAP_LM] = { "chute_medio", "Chute m\xc3\xa9""dio", BTN_B, BUTTONS, names_buttons },
+	[O_MAP_LF] = { "chute_forte", "Chute forte", BTN_RT, BUTTONS, names_buttons },
 };
 static int opt[OPTIONS];
 
@@ -123,6 +128,12 @@ static const char *const words[][LANGS] = {
 	{ "Volume", "Volume", "Volumen", "Volume", "Volume" },
 	{ "In\xc3\xad""cio r\xc3\xa1pido", "Quick start", "Inicio r\xc3\xa1pido", "Avvio rapido", "D\xc3\xa9marrage rapide" },
 	{ "N\xc3\xa3o", "No", "No", "No", "Non" },
+	{ "Soco r\xc3\xa1pido", "Quick punch", "Pu\xc3\xb1""etazo r\xc3\xa1pido", "Pugno rapido", "Poing rapide" },
+	{ "Soco m\xc3\xa9""dio", "Medium punch", "Pu\xc3\xb1""etazo medio", "Pugno medio", "Poing moyen" },
+	{ "Soco forte", "Fierce punch", "Pu\xc3\xb1""etazo fuerte", "Pugno forte", "Poing fort" },
+	{ "Chute r\xc3\xa1pido", "Quick kick", "Patada r\xc3\xa1pida", "Calcio rapido", "Pied rapide" },
+	{ "Chute m\xc3\xa9""dio", "Medium kick", "Patada media", "Calcio medio", "Pied moyen" },
+	{ "Chute forte", "Fierce kick", "Patada fuerte", "Calcio forte", "Pied fort" },
 	{ "Sim", "Yes", "S\xc3\xad", "S\xc3\xac", "Oui" },
 	{ "N\xc3\xa3o mudar", "Don't change", "No cambiar", "Non cambiare", "Ne pas changer" },
 	{ "Muito f\xc3\xa1""cil", "Very easy", "Muy f\xc3\xa1""cil", "Molto facile", "Tr\xc3\xa8s facile" },
@@ -232,11 +243,16 @@ static void options_load(void)
 	opt[O_LANGUAGE] = LANG_PT;               // saved before there was a choice: it was Portuguese
 	char line[80], key[32];
 	int v;
+	bool mapped = false;
 	while (fgets(line, sizeof line, f))
 		if (sscanf(line, "%31[^=]=%d", key, &v) == 2)
 			for (int i = 0; i < OPTIONS; i++)
-				if (!strcmp(key, option_info[i].key) && v >= 0 && v < option_info[i].count) opt[i] = v;
+				if (!strcmp(key, option_info[i].key) && v >= 0 && v < option_info[i].count) {
+					opt[i] = v;
+					if (i >= O_MAP_HQ) mapped = true;
+				}
 	fclose(f);
+	if (!mapped) ki_layout_apply(opt[O_LAYOUT]);   // a file from before the buttons could be chosen one by one
 }
 
 static void options_save(void)
@@ -246,6 +262,39 @@ static void options_save(void)
 	if (!f) { xsdk_log_write("ki360: ki_opcoes.cfg can't be written"); return; }
 	for (int i = 0; i < OPTIONS; i++) fprintf(f, "%s=%d\n", option_info[i].key, opt[i]);
 	fclose(f);
+}
+
+// ---- what ki360_menu.cpp sees of the options ----
+// The three ready-made layouts, in O_MAP_HQ's order: punches on top and kicks below, from quick to fierce; the other way up; and
+// the fierce punch on the left trigger.
+static const uint8_t layouts[LAYOUTS][6] = {
+	{ BTN_X, BTN_Y, BTN_RB, BTN_A, BTN_B, BTN_RT },
+	{ BTN_A, BTN_B, BTN_RT, BTN_X, BTN_Y, BTN_RB },
+	{ BTN_X, BTN_Y, BTN_LT, BTN_A, BTN_B, BTN_RT },
+};
+int ki_opt(int i) { return i >= 0 && i < OPTIONS ? opt[i] : 0; }
+void ki_opt_put(int i, int v)
+{
+	if (i < 0 || i >= OPTIONS || v < 0 || v >= option_info[i].count) return;
+	opt[i] = v;
+	if (i >= O_MAP_HQ) opt[O_LAYOUT] = ki_layout_now() < LAYOUTS ? ki_layout_now() : opt[O_LAYOUT];
+}
+int ki_opt_count(int i) { return i >= 0 && i < OPTIONS ? option_info[i].count : 0; }
+const char *ki_opt_label(int i) { return i >= 0 && i < OPTIONS ? T(option_info[i].label) : ""; }
+const char *ki_opt_value(int i, int v) { return i >= 0 && i < OPTIONS && v >= 0 && v < option_info[i].count ? T(option_info[i].names[v]) : ""; }
+void ki_opt_defaults(void) { options_defaults(); }
+void ki_layout_apply(int layout)
+{
+	if (layout < 0 || layout >= LAYOUTS) return;
+	for (int a = 0; a < 6; a++) opt[O_MAP_HQ + a] = layouts[layout][a];
+	opt[O_LAYOUT] = layout;
+}
+int ki_layout_now(void)
+{
+	for (int l = 0; l < LAYOUTS; l++)
+		if (!memcmp((const int[]){ layouts[l][0], layouts[l][1], layouts[l][2], layouts[l][3], layouts[l][4], layouts[l][5] }, &opt[O_MAP_HQ], 6 * sizeof(int)))
+			return l;
+	return LAYOUTS;
 }
 
 // The board's switches: bits 0-1 blood, 2 demo sounds, 3 finishing moves, 5 blood colour on KI1, 8-13 coinage, as UltraCombo sets them.
@@ -381,15 +430,15 @@ static uint32_t pad_bits(uint32_t index, uint32_t *buttons_out)
 	if ((b & INPUT_GAMEPAD_DPAD_DOWN) || s.gamepad.thumb_ly < -dead) v |= IN_DOWN;
 	if ((b & INPUT_GAMEPAD_DPAD_LEFT) || s.gamepad.thumb_lx < -dead) v |= IN_LEFT;
 	if ((b & INPUT_GAMEPAD_DPAD_RIGHT) || s.gamepad.thumb_lx > dead) v |= IN_RIGHT;
-	// Punches on top, kicks below, from quick to fierce: X Y RB and A B RT; or the other way up; or with the left trigger. LB is the
-	// shortcuts' in all of them.
-	const bool flip = opt[O_LAYOUT] == 1;
-	if (b & INPUT_GAMEPAD_X) v |= flip ? IN_LQ : IN_HQ;
-	if (b & INPUT_GAMEPAD_Y) v |= flip ? IN_LM : IN_HM;
-	if (opt[O_LAYOUT] == 2 ? s.gamepad.left_trigger > 80 : (b & INPUT_GAMEPAD_RIGHT_SHOULDER) != 0) v |= flip ? IN_LF : IN_HF;
-	if (b & INPUT_GAMEPAD_A) v |= flip ? IN_HQ : IN_LQ;
-	if (b & INPUT_GAMEPAD_B) v |= flip ? IN_HM : IN_LM;
-	if (s.gamepad.right_trigger > 80) v |= flip ? IN_HF : IN_LF;
+	// Each attack from the button chosen for it (Controles in the menu); one button may serve several.
+	static const uint32_t attack[6] = { IN_HQ, IN_HM, IN_HF, IN_LQ, IN_LM, IN_LF };
+	static const uint32_t face[BTN_LT] = { INPUT_GAMEPAD_A, INPUT_GAMEPAD_B, INPUT_GAMEPAD_X, INPUT_GAMEPAD_Y, INPUT_GAMEPAD_LEFT_SHOULDER,
+		INPUT_GAMEPAD_RIGHT_SHOULDER };
+	const bool lt = s.gamepad.left_trigger > 80, rt = s.gamepad.right_trigger > 80;
+	for (int a = 0; a < 6; a++) {
+		const int m = opt[O_MAP_HQ + a];
+		if (m < BTN_LT ? (b & face[m]) != 0 : m == BTN_LT ? lt : m == BTN_RT && rt) v |= attack[a];
+	}
 	if (b & INPUT_GAMEPAD_START) v |= IN_START;
 	if (b & INPUT_GAMEPAD_BACK) v |= IN_COIN;
 	return v;
@@ -513,6 +562,7 @@ static int filter;
 static char fps_text[16];
 static XsdkTexture offscreen;
 static bool have_offscreen;
+static XsdkTexture *last_tex;
 enum { QUAD_FLOATS = 4, QUAD_VERTS = 4 };
 
 static const XsdkVertexElement quad_layout[] = {
@@ -605,6 +655,7 @@ static void show_frame(uint32_t frame, const char *osd, uint64_t *upload_ticks)
 	}
 	const uint64_t t0 = ticks();
 	XsdkTexture *tex = &screen_tex[frame % SCREEN_TEXTURES];
+	last_tex = tex;
 	// One draw a frame reads the last one's: this texture is two frames old, so no wait, whose sleep cost 2 ms a frame on the
 	// console. Xenia has no present to pace it.
 	if (have_offscreen) xsdk_gpu_wait(xsdk_gpu_fence(), 100);
@@ -791,7 +842,8 @@ static void menu_draw(XsdkTexture *tex)
 	menu_end(address);
 }
 
-// The menu's pad; for tests, ki_menukeys.txt presses a key a frame instead, with a frame's release between: U D L R A B X Y S (Start).
+// The menu's pad; for tests, ki_menukeys.txt presses a key a frame instead, with a frame's release between: U D L R A B X Y S (Start),
+// l r (shoulders), . (nothing).
 static char menu_keys[128];
 static int menu_key_at;
 static bool menu_keys_on, menu_key_gap;
@@ -827,66 +879,33 @@ static uint32_t menu_read(uint32_t *b)
 	case 'X': *b = INPUT_GAMEPAD_X; break;
 	case 'Y': *b = INPUT_GAMEPAD_Y; break;
 	case 'S': *b = INPUT_GAMEPAD_START; break;
+	case 'l': *b = INPUT_GAMEPAD_LEFT_SHOULDER; break;     // l r: the shoulders; '.': nothing, a frame for the menu to settle
+	case 'r': *b = INPUT_GAMEPAD_RIGHT_SHOULDER; break;
 	}
 	return 0;
 }
 
-// What the screen in the game comes back with.
-enum { PAUSE_RESUME, PAUSE_OTHER_GAME, PAUSE_QUIT, PAUSE_ACTIONS };
-
-// With in_game, the three actions above the options, and the game stopped behind.
+// The options' menu (ki360_menu.cpp), over the picture behind: the choice's picture, or the game's last frame.
 static int options_screen(XsdkTexture *back, bool in_game)
 {
-	static const char *const actions[PAUSE_ACTIONS] = { "Continuar", "Escolher outro jogo", "Sair do jogo" };
-	const int first = in_game ? PAUSE_ACTIONS : 0, rows = first + OPTIONS;
-	int at = 0;
-	uint32_t last_v = ~0u, last_b = ~0u;
+	ki_ui_open(in_game);
 	for (;;) {
+		uint32_t b = 0;
+		const uint32_t v = menu_read(&b);
 		uint32_t address;
+		int r = -1;
 		if (menu_begin(back, &address)) {
-			if (!in_game) xsdk_text_draw(100, 12, 2, 0xffffffff, T("Op\xc3\xa7\xc3\xb5""es"));
-			const int top = in_game ? 8 : 54, step_y = in_game ? 34 : 35;
-			for (int i = 0; i < rows; i++) {
-				const int y = top + i * step_y;
-				const uint32_t colour = i == at ? 0xffffff40 : i < first ? 0xffffffff : 0xffd0d0d0;
-				xsdk_text_draw(70, y, 2, colour, i == at ? ">" : " ");
-				xsdk_text_draw(100, y, 2, colour, T(i < first ? actions[i] : option_info[i - first].label));
-				if (i >= first) xsdk_text_draw(760, y, 2, colour, T(option_info[i - first].names[opt[i - first]]));
-			}
-			xsdk_text_draw(100, 662, 1, 0xffc0c0c0, T(
-				"Direcional: escolher e mudar     B: voltar e guardar     X: tudo como vem de f\xc3\xa1""brica\n"
-				"Sangue, golpes finais, cr\xc3\xa9""ditos e demonstra\xc3\xa7\xc3\xa3o valem ao abrir o jogo. A dificuldade recome\xc3\xa7""a o jogo."));
+			r = ki_ui_frame(v, b);
 			menu_end(address);
 		}
 		if (menu_test && menu_keys_done()) {
 			dump_gpu_frame(10 + menu_test);
-			return PAUSE_RESUME;
+			r = PAUSE_RESUME;
 		}
-		uint32_t b = 0;
-		const uint32_t v = menu_read(&b);
-		if (last_v != ~0u) {
-			const uint32_t pv = v & ~last_v, pb = b & ~last_b;
-			int step = 0;
-			if (pv & IN_UP) at = (at + rows - 1) % rows;
-			if (pv & IN_DOWN) at = (at + 1) % rows;
-			if (pv & IN_LEFT) step = -1;
-			if ((pv & IN_RIGHT) || (pb & INPUT_GAMEPAD_A)) step = 1;
-			if (at < first && (pb & (INPUT_GAMEPAD_A | INPUT_GAMEPAD_START))) {
-				options_save();
-				return at;
-			}
-			if (step && at >= first) {
-				const int o = at - first;
-				opt[o] = (opt[o] + step + option_info[o].count) % option_info[o].count;
-			}
-			if (pb & INPUT_GAMEPAD_X) options_defaults();
-			if (pb & (INPUT_GAMEPAD_B | INPUT_GAMEPAD_BACK | (in_game ? INPUT_GAMEPAD_START : 0))) {
-				options_save();
-				return PAUSE_RESUME;
-			}
+		if (r >= 0) {
+			options_save();
+			return r;
 		}
-		last_v = v;
-		last_b = b;
 	}
 }
 
@@ -1032,6 +1051,25 @@ static uint32_t ide_thread(void *unused)
 	return 0;
 }
 
+// The game's settings (high scores, the operator's choices) written on a thread of their own: the copy is taken on the game's,
+// the hard disk's wait (up to a third of a second on the console) is this one's.
+static volatile bool save_stop, save_busy;
+static volatile uint32_t save_asked;
+static uint32_t save_thread(void *unused)
+{
+	(void)unused;
+	uint32_t done = 0;
+	while (!save_stop) {
+		if (save_asked != done) {
+			done = save_asked;
+			save_busy = true;
+			ide_flush_write();
+			save_busy = false;
+		} else xsdk_thread_sleep(50);
+	}
+	return 0;
+}
+
 // The sound board on a core of its own.
 static volatile bool dsp_stop;
 static uint32_t dsp_thread(void *unused)
@@ -1135,7 +1173,8 @@ int main(void)
 		!NT_SUCCESS(xsdk_thread_create_on(&ide_h, 0, ide_thread, NULL, 1))) ide_async_end();
 	xsdk_log_write("ki360: disk %s, blocks of %u bytes, copies of the data port %s", ide_is_async() ? "on its own core" : "on the game's thread",
 		(unsigned)ide_block_size(), jit_bulk ? "on" : "off");
-	HANDLE audio_h = 0;
+	HANDLE audio_h = 0, save_h = 0;
+	if (!nosave && !NT_SUCCESS(xsdk_thread_create_on(&save_h, 0, save_thread, NULL, 3))) save_h = 0;
 	if (NT_SUCCESS(xsdk_audio_open(0))) xsdk_thread_create_on(&audio_h, 0, audio_thread, NULL, 5);
 
 	uint32_t frame = 0;
@@ -1171,7 +1210,7 @@ int main(void)
 		}
 		if (pause_now && have_screen && !wait_release) {
 			const int difficulty_before = opt[O_DIFFICULTY];
-			const int action = options_screen(NULL, true);
+			const int action = options_screen(last_tex, true);
 			// The board reads its difficulty only when it's switched on: a new one starts the game over, as an operator would.
 			if (action == PAUSE_RESUME && opt[O_DIFFICULTY] && opt[O_DIFFICULTY] != difficulty_before &&
 				adjust_set_difficulty(opt[O_DIFFICULTY])) {
@@ -1279,11 +1318,16 @@ int main(void)
 			last = jit_stats;
 			last_report = now;
 			run_t = upload_t = audio_t = 0;
-			if (!nosave) ide_flush();
+			if (!nosave && ide_flush_take()) {
+				if (save_h) save_asked = save_asked + 1;
+				else ide_flush_write();
+			}
 		}
 		if ((hash_stop && (int)frame >= hash_stop) || (stop_at && (int)frame >= stop_at)) break;
 	}
 	(void)flush_t;
+	save_stop = true;
+	while (save_busy) xsdk_thread_sleep(5);
 	if (!nosave) ide_flush();
 	audio_stop = true;
 	dsp_stop = true;

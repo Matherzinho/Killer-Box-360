@@ -3,6 +3,19 @@
 Killer Instinct and Killer Instinct 2 for the Xbox 360, from the player's files, on UltraCombo's machine (commit in
 `patches/base-commit.txt`) with `src/jit.c`, a MIPS III to PowerPC translator that runs on the console, in xsdk's `.jit` pool.
 
+## Test 10 (2026-12-07): the menu of the other ports, buttons chosen one by one, settings saved off the game's thread; never run on the console
+
+The console's log of test 9 (KI1, 18,000 frames): 58-60 fps in the fights, emulation 6-10 ms a frame; frames of 55 to 332 ms at
+scene changes, one of them where `ki1.settings` was written (`ide_flush` every 600 frames, on the game's thread). The save is now
+split: `ide_flush_take` copies on the game's thread, `ide_flush_write` writes on hardware thread 3.
+
+The options are Dear ImGui's draw lists into Xenos (`src/ki360_menu.cpp`, after `dkr360_menu.cpp`): tabs General, Game, Video,
+Audio, Controls, Credits, a description for each row, the pad's buttons drawn in their colours, in five languages. In the game it
+opens over the last frame. Controls: a button for each of the six attacks (any of A B X Y LB RB LT RT or none) and the three old
+layouts as presets; a file from before keeps its layout (`botoes`). Captured on Xenia (`ki_menukeys.txt`, with `l` `r` for the
+shoulders and `.` for a still frame): General in English, Controls in Portuguese with an attack moved to LB. Not established: the pad
+in the menu and the remapped attacks on the console, the save thread's effect on the hitches.
+
 ## Test 6 (2026-11-01): sharp bilinear by default, the menu inside the game, scanlines in the shaders; never run on the console
 
 On the console in test 5 the scanlines overlay left the bottom of the screen without lines. The cause wasn't found: test 6 has no

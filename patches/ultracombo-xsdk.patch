@@ -294,7 +294,7 @@ index 62827d7..b12019d 100644
      int n = 0;
      while (n < max && output.rpos != output.wpos) out[n++] = output.ring[output.rpos++ % RING];
 diff --git a/src/ide.c b/src/ide.c
-index 80dfabe..414b594 100644
+index 80dfabe..8a6e5f0 100644
 --- a/src/ide.c
 +++ b/src/ide.c
 @@ -3,6 +3,7 @@
@@ -451,7 +451,39 @@ index 80dfabe..414b594 100644
      uint8_t *b = cache[slot].data;
      memset(b, 0, block_bytes);                  // unreadable: zeros
      if (chd) {
-@@ -201,6 +337,9 @@ static bool open_image(const char *path)
+@@ -163,6 +299,31 @@ void ide_flush(void)
+ 
+ void ide_tracked_changed(void) { tracked_unsaved = true; }
+ 
++// The same save in two halves, for a console whose disk is slow: the copy taken on the game's thread, the file written on
++// another, so the game never waits on the disk.
++static uint8_t tracked_copy[IDE_TRACK_BYTES];
++bool ide_flush_take(void)
++{
++    if (!tracked_unsaved || !*settings_path) return false;
++    memcpy(tracked_copy, tracked, IDE_TRACK_BYTES);
++    tracked_unsaved = false;
++    return true;
++}
++
++void ide_flush_write(void)
++{
++    char tmp[4200];
++    snprintf(tmp, sizeof tmp, "%s.new", settings_path);
++    FILE *f = fopen(tmp, "wb");
++    if (!f) { tracked_unsaved = true; return; }
++    bool ok = fwrite(tracked_copy, 1, IDE_TRACK_BYTES, f) == IDE_TRACK_BYTES;
++    ok &= fclose(f) == 0;
++#ifdef _WIN32
++    if (ok) remove(settings_path);
++#endif
++    if (!ok || rename(tmp, settings_path) != 0) { remove(tmp); tracked_unsaved = true; }
++}
++
+ size_t ide_state(uint8_t *buf, bool load)
+ {
+     if (buf && load) {
+@@ -201,6 +362,9 @@ static bool open_image(const char *path)
          fclose(f);
          chd_error e = chd_open(path, CHD_OPEN_READ, NULL, &chd);
          if (e != CHDERR_NONE) { fprintf(stderr, "%s: %s\n", path, chd_error_string(e)); chd = NULL; return false; }
@@ -461,7 +493,7 @@ index 80dfabe..414b594 100644
          const chd_header *h = chd_get_header(chd);
          d.size = h->logicalbytes;
          block_bytes = h->hunkbytes;
-@@ -347,7 +486,7 @@ static void command(uint8_t c)
+@@ -347,7 +511,7 @@ static void command(uint8_t c)
      if (d.drvhead & 0x10) { d.status = 0; return; }
      switch (c) {
      case 0xec: // IDENTIFY DEVICE
@@ -470,7 +502,7 @@ index 80dfabe..414b594 100644
          d.buf_pos = 0; d.remaining = 1; d.reading = true; d.lba = ~0u;
          d.status = ST_DRDY | ST_DSC | ST_DRQ;
          schedule_irq();
-@@ -387,7 +526,7 @@ static void command(uint8_t c)
+@@ -387,7 +551,7 @@ static void command(uint8_t c)
  static uint16_t data_read(void)
  {
      if (!d.reading || !(d.status & ST_DRQ)) return 0xffff;
@@ -479,7 +511,7 @@ index 80dfabe..414b594 100644
      if (d.buf_pos >= 256) {
          d.status &= ~ST_DRQ;
          if (d.lba != ~0u) {
-@@ -404,7 +543,7 @@ static uint16_t data_read(void)
+@@ -404,7 +568,7 @@ static uint16_t data_read(void)
  static void data_write(uint16_t v)
  {
      if (!d.writing || !(d.status & ST_DRQ)) return;
@@ -488,7 +520,7 @@ index 80dfabe..414b594 100644
      if (d.buf_pos >= 256) {
          if (d.lba < d.total) write_sector(d.lba, d.buf);
          d.lba++;
-@@ -463,6 +602,22 @@ void ide_devctl(uint32_t v)
+@@ -463,6 +627,22 @@ void ide_devctl(uint32_t v)
      set_irq(d.irq);
  }
  
@@ -512,10 +544,19 @@ index 80dfabe..414b594 100644
  {
      if (d.irq_delay >= 0) {
 diff --git a/src/ide.h b/src/ide.h
-index fa44ecf..cf8bdab 100644
+index fa44ecf..3f88315 100644
 --- a/src/ide.h
 +++ b/src/ide.h
-@@ -30,3 +30,13 @@ uint64_t ide_image_id(void);             // identity of the image (for netplay)
+@@ -24,9 +24,21 @@ void ide_tick(int cycles);
+ extern uint8_t ide_dirty[IDE_TRACK_PAGES];
+ uint8_t *ide_tracked(void);              // in-memory copy of the first IDE_TRACK_BYTES
+ void ide_tracked_changed(void);          // the copy was modified (state load/rewind)
+-void ide_flush(void);                    // save the copy to the settings file
++void ide_flush(void);
++bool ide_flush_take(void);               // copy what's unsaved; then ide_flush_write on any thread
++void ide_flush_write(void);                    // save the copy to the settings file
+ void ide_power_on(void);                 // controller back to its state after ide_open
+ uint64_t ide_image_id(void);             // identity of the image (for netplay)
  
  // Save state: copy the controller state to/from buf (NULL: just return the size).
  size_t ide_state(uint8_t *buf, bool load);

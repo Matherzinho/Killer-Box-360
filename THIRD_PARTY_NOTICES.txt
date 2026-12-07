@@ -45,3 +45,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+------------------------------------------------------------------------------
+Dear ImGui (https://github.com/ocornut/imgui), draws the options menu; fetched by build.sh, not in this repository. MIT License,
+Copyright (c) 2014-2026 Omar Cornut.
+
+Roboto Medium (src/ki360_font_roboto.h, from Dear ImGui's misc/fonts), the menu's font. Apache License 2.0, Copyright 2011 Google
+Inc. All Rights Reserved. https://www.apache.org/licenses/LICENSE-2.0

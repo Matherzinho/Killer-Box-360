@@ -83,7 +83,8 @@ static const char *const names_lines[] = { "N\xc3\xa3o", "Leves", "M\xc3\xa9""di
 static const char *const names_layout[] = { "X Y RB / A B RT", "A B RT / X Y RB", "X Y LT / A B RT" };
 static const char *const names_buttons[] = { "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Nenhum" };
 static const char *const names_volume[] = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%",
-	"110%", "120%", "130%", "140%", "150%", "160%", "170%", "180%", "190%", "200%" };
+	"110%", "120%", "130%", "140%", "150%", "160%", "170%", "180%", "190%", "200%", "210%", "220%", "230%", "240%", "250%", "260%",
+	"270%", "280%", "290%", "300%" };
 static const struct { const char *key, *label; int start, count; const char *const *names; } option_info[OPTIONS] = {
 	[O_LANGUAGE] = { "idioma", "Idioma", 0, LANGS, names_language },
 	[O_DIFFICULTY] = { "dificuldade", "Dificuldade", 0, 6, names_difficulty },
@@ -99,7 +100,7 @@ static const struct { const char *key, *label; int start, count; const char *con
 	[O_FPS] = { "fps", "Mostrar FPS", 0, 2, names_yes_no },
 	[O_LAYOUT] = { "botoes", "Socos / chutes", 0, 3, names_layout },
 	[O_RUMBLE] = { "vibracao", "Vibrar ao apanhar", 0, 2, names_yes_no },
-	[O_VOLUME] = { "volume_jogo", "Volume", 15, 21, names_volume },
+	[O_VOLUME] = { "volume_jogo", "Volume", 20, 31, names_volume },
 	[O_FAST_BOOT] = { "inicio_rapido", "In\xc3\xad""cio r\xc3\xa1pido", 1, 2, names_yes_no },
 	[O_MAP_HQ] = { "soco_rapido", "Soco r\xc3\xa1pido", BTN_X, BUTTONS, names_buttons },
 	[O_MAP_HM] = { "soco_medio", "Soco m\xc3\xa9""dio", BTN_Y, BUTTONS, names_buttons },
@@ -1243,6 +1244,10 @@ int main(void)
 			if (action == PAUSE_OTHER_GAME) { other_game = true; break; }
 			if (action == PAUSE_QUIT) break;
 		}
+		// The machine's own volume (its "volume +" button inside the coin door, kept on its disk) starts low:
+		// once the machine has booted, the button is tapped for 7 s, until it can go no higher.
+		hw.volume = 0xffffffffu;
+		if (!scripted && frame >= 1250 && frame < 1700 && (frame & 4)) hw.volume &= ~0x4u;
 		if (opt[O_TRAINING] || test_training) training_apply();
 		const uint64_t t0 = ticks(), compile_before = jit_stats.compile_ticks, disk_before = ide_wait_ticks;
 		run_frame();

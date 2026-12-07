@@ -1194,9 +1194,7 @@ int main(void)
 	if (!nosave && !NT_SUCCESS(xsdk_thread_create_on(&save_h, 0, save_thread, NULL, 3))) save_h = 0;
 	if (NT_SUCCESS(xsdk_audio_open(0))) xsdk_thread_create_on(&audio_h, 0, audio_thread, NULL, 5);
 
-	static char volume_mark[64];
-	snprintf(volume_mark, sizeof volume_mark, "game:\\%s_volume.txt", g->id);
-	bool volume_taps = !scripted && !nosave && !flag_file(volume_mark + 6, 0);
+	sound_volume_max = !scripted;
 	uint32_t frame = 0;
 	uint64_t run_t = 0, upload_t = 0, audio_t = 0, last_report = ticks(), flush_t = 0, show_t = 0, dsp_last = 0, disk_last = 0, run_longest = 0;
 	uint32_t credit_frames = 480, start_hold = 0, last_b = 0;
@@ -1248,18 +1246,6 @@ int main(void)
 			last_report = fps_last = ticks();
 			if (action == PAUSE_OTHER_GAME) { other_game = true; break; }
 			if (action == PAUSE_QUIT) break;
-		}
-		// The machine's own volume (its "volume +" button inside the coin door, kept on its disk) starts low: once, the first
-		// time each game opens, the button is tapped for 7 s after the boot until it can go no higher, then a punch closes the
-		// game's VOLUME ADJUST screen. ki1_volume.txt / ki2_volume.txt beside the .xex say it was done.
-		hw.volume = 0xffffffffu;
-		if (volume_taps && frame >= 1250 && frame < 1700 && (frame & 4)) hw.volume &= ~0x4u;
-		if (volume_taps && frame >= 1720 && frame < 1726) hw.p1 &= ~(uint32_t)IN_HQ;
-		if (volume_taps && frame == 1760) {
-			volume_taps = false;
-			FILE *vf = fopen(volume_mark, "wb");
-			if (vf) { fputs("1", vf); fclose(vf); }
-			xsdk_log_write("ki360: the machine's volume raised to its top, once");
 		}
 		if (opt[O_TRAINING] || test_training) training_apply();
 		const uint64_t t0 = ticks(), compile_before = jit_stats.compile_ticks, disk_before = ide_wait_ticks;
@@ -1325,6 +1311,7 @@ int main(void)
 				(double)upload_t / TICKS_MS / 600, (double)(show_t - upload_t) / TICKS_MS / 600, (double)(sound_busy - dsp_last) / TICKS_MS / 600,
 				(unsigned)ps_st.missed, (unsigned)audio_underruns);
 			dsp_last = sound_busy;
+			xsdk_log_write("ki360: the game's last volume command %04x", (unsigned)sound_volume_seen);
 			xsdk_log_write("ki360: sound level %.0f of 32768 (RMS), %u samples", sound_samples ? sqrt(sound_energy / sound_samples) : 0.0,
 				(unsigned)sound_samples);
 			sound_energy = 0;

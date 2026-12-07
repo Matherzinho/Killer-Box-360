@@ -173,7 +173,7 @@ index 17a153a..85215d2 100644
              rec_fn_t f = rec_lookup(cpu.pc);
              if (f) {
 diff --git a/src/dcs.c b/src/dcs.c
-index 62827d7..b12019d 100644
+index 62827d7..66e0e11 100644
 --- a/src/dcs.c
 +++ b/src/dcs.c
 @@ -34,8 +34,22 @@ static struct {
@@ -235,7 +235,29 @@ index 62827d7..b12019d 100644
      for (size_t i = 0; i < n; i++) rom[word_offset + i] = 0xff00 | buf[i];
      free(buf);
      return n == 0x80000;
-@@ -233,6 +260,16 @@ int sound_code_images(adsprec_image_t *out, int max)
+@@ -186,9 +213,21 @@ void sound_reset_w(bool state)
+     } else d.held = false;
+ }
+ 
++// The machine's volume: the game sends 55AA then the level in the high byte and its complement in the low, from the operator's
++// setting (low by default, and not kept by the cabinet's buttons from one boot to the next). With sound_volume_max the level
++// goes to the top.
++bool sound_volume_max;
++uint16_t sound_volume_seen = 0xffff;
++static uint16_t last_cmd;
++
+ void sound_data_w(uint16_t data)
+ {
+     catch_up();
++    if (last_cmd == 0x55aa && (uint8_t)(data >> 8) == (uint8_t)~data) {
++        sound_volume_seen = data;
++        if (sound_volume_max) data = 0xff00;
++    }
++    last_cmd = data;
+     if (output.log) fprintf(stderr, "dcs: cmd %04x\n", data);
+     d.input_data = data;
+     d.input_full = true;
+@@ -233,6 +272,16 @@ int sound_code_images(adsprec_image_t *out, int max)
  void sound_run(int cycles)
  {
      if (cycles <= 0) return;
@@ -252,7 +274,7 @@ index 62827d7..b12019d 100644
      if (cycles > 0xffff || queued.n == sizeof queued.cycles / sizeof *queued.cycles) catch_up();
      if (cycles > 0xffff) { if (!d.held) adsp_run(cycles); return; }
      queued.cycles[queued.n++] = (uint16_t)cycles;
-@@ -240,8 +277,40 @@ void sound_run(int cycles)
+@@ -240,8 +289,40 @@ void sound_run(int cycles)
  
  double sound_rate(void) { catch_up(); return d.rate; }
  
@@ -716,10 +738,19 @@ index 7f4cef8..792c875 100644
  extern uint8_t ram[RAM_SIZE];
  #define ram0 (ram)
 diff --git a/src/sound.h b/src/sound.h
-index 4ba40ef..899fb3a 100644
+index 4ba40ef..9c364fa 100644
 --- a/src/sound.h
 +++ b/src/sound.h
-@@ -15,3 +15,9 @@ int    sound_fetch(int16_t *out, int max);
+@@ -7,6 +7,8 @@
+ 
+ bool   sound_init(const char *rom_dir);
+ void   sound_reset_w(bool state);      // bit 0 of the sound reset register
++extern bool sound_volume_max;          // the game's volume commands (55AA, level) sent at the top
++extern uint16_t sound_volume_seen;     // the last one the game sent, 0xffff for none
+ void   sound_data_w(uint16_t data);    // latched on rising edge of sound control bit 1
+ bool   sound_input_empty(void);        // DCS has consumed the last command word
+ void   sound_run(int cycles);          // advance the sound DSP (10 MHz cycles)
+@@ -15,3 +17,9 @@ int    sound_fetch(int16_t *out, int max);
  size_t sound_state(uint8_t *buf, bool load);   // board + DSP, for save states
  void   sound_power_on(void);
  int    sound_code_images(adsprec_image_t *out, int max);   // to translate; 0 without the ROMs

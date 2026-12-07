@@ -3,6 +3,12 @@
 Killer Instinct and Killer Instinct 2 for the Xbox 360, from the player's files, on UltraCombo's machine (commit in
 `patches/base-commit.txt`) with `src/jit.c`, a MIPS III to PowerPC translator that runs on the console, in xsdk's `.jit` pool.
 
+## Test 16 (2026-12-07): the game's volume command sent at the top; not run on the console
+
+Test 15 on the console: the second boot had the low sound again, the cabinet's taps not kept from one boot to the next. The
+taps are gone. The game sends the board 55AA and then the level (high byte) with its complement (low byte); `sound_data_w`
+now sends FF00 in its place, every boot, with no screen. The log shows the game's own last command.
+
 ## Tests 11 to 15 (2026-12-07): the logo, the disk unpacked into memory, the machine's volume; 12 to 14 ran on the console
 
 - 11: the game's logo in the menu's header, from `ki_logo.bin` beside the .xex (`tools/make_logo.py`, the player's own image).

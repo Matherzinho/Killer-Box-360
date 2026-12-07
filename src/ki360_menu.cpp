@@ -397,6 +397,7 @@ class PadReader {
 // ------------------------------------------------------------------------------------------------ drawing
 
 ImFont* sFont = nullptr;
+int sLogoW = 0, sLogoH = 0;   // the logo's texture (Dear ImGui's texture 2), when ki_logo.bin was there
 
 ImU32 Col(int r, int g, int b, float a) {
     return IM_COL32(r, g, b, (int)(std::clamp(a, 0.0f, 1.0f) * 255.0f));
@@ -545,10 +546,18 @@ class Menu {
                                     Col(14, 10, 22, 0.97f * a));
         dl->AddRect(p0, p1, Col(255, 120, 30, 0.65f * a), 18.0f, 0, 2.0f);
 
-        // Header: a little flame before the title.
-        const float hx = p0.x + 36, hy = p0.y + 24;
-        dl->AddTriangleFilled(ImVec2(hx + 2, hy + 44), ImVec2(hx + 30, hy + 44), ImVec2(hx + 16, hy - 2), Col(240, 70, 20, a));
-        dl->AddTriangleFilled(ImVec2(hx + 8, hy + 44), ImVec2(hx + 24, hy + 44), ImVec2(hx + 16, hy + 14), Col(255, 200, 60, a));
+        // Header: the game's logo (ki_logo.bin, the player's own) before the title, or a little flame without it.
+        float hx = p0.x + 36;
+        const float hy = p0.y + 24;
+        if (sLogoW) {
+            const float lh = 82.0f, lw = lh * sLogoW / sLogoH;
+            dl->AddImage((ImTextureID)2, ImVec2(hx - 8, hy - 18), ImVec2(hx - 8 + lw, hy - 18 + lh), ImVec2(0, 0), ImVec2(1, 1),
+                         Col(255, 255, 255, a));
+            hx += lw - 26;
+        } else {
+            dl->AddTriangleFilled(ImVec2(hx + 2, hy + 44), ImVec2(hx + 30, hy + 44), ImVec2(hx + 16, hy - 2), Col(240, 70, 20, a));
+            dl->AddTriangleFilled(ImVec2(hx + 8, hy + 44), ImVec2(hx + 24, hy + 44), ImVec2(hx + 16, hy + 14), Col(255, 200, 60, a));
+        }
         Text(dl, 38.0f, ImVec2(hx + 44, hy - 4), Col(255, 210, 90, a), "KILLER INSTINCT");
         Text(dl, 20.0f, ImVec2(hx + 46, hy + 38), Col(200, 190, 225, a),
              L("Op\xc3\xa7\xc3\xb5""es do Xbox 360", "Xbox 360 options", "Opciones de Xbox 360", "Opzioni Xbox 360", "Options Xbox 360"));
@@ -732,7 +741,7 @@ constexpr uint32_t kRingBytes = 2u << 20;
 XsdkShader sVs, sPs;
 XsdkBlendState sBlend;
 XsdkSamplerState sSampler;
-XsdkTexture sAtlas, sWhite;
+XsdkTexture sAtlas, sWhite, sLogo;
 bool sHaveAtlas = false, sGpuOk = false;
 volatile uint32_t* sRing = nullptr;
 uint32_t sRingAt = 0;
@@ -820,7 +829,8 @@ void RenderDrawData(ImDrawData* data) {
             const int x1 = (int)std::min(cmd.ClipRect.z, 1280.0f), y1 = (int)std::min(cmd.ClipRect.w, 720.0f);
             if (x1 <= x0 || y1 <= y0) continue;
             xsdk_gpu_set_scissor((uint32_t)x0, (uint32_t)y0, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0));
-            xsdk_gpu_set_texture(UI_FRAG_SAMPLER_0_0, cmd.GetTexID() && sHaveAtlas ? &sAtlas : &sWhite, &sSampler);
+            const ImTextureID id = cmd.GetTexID();
+            xsdk_gpu_set_texture(UI_FRAG_SAMPLER_0_0, id == 2 && sLogoW ? &sLogo : id && sHaveAtlas ? &sAtlas : &sWhite, &sSampler);
             xsdk_gpu_set_vertices(0, vaddr + cmd.VtxOffset * sizeof(ImDrawVert), vbytes - cmd.VtxOffset * sizeof(ImDrawVert));
             xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, iaddr + cmd.IdxOffset * 2, cmd.ElemCount, false);
         }
@@ -866,6 +876,20 @@ void ki_ui_init(void) {
                              .address_u = XSDK_ADDRESS_CLAMP, .address_v = XSDK_ADDRESS_CLAMP };
     xsdk_texture_sampler_state(&sSampler, &ui);
     sGpuOk = NT_SUCCESS(s) && sRing;
+    // The logo: two big-endian 16-bit words, width and height, then bytes R G B A (tools/make_logo.py).
+    if (FILE* f = fopen("game:\ki_logo.bin", "rb")) {
+        uint8_t head[4];
+        if (fread(head, 1, 4, f) == 4) {
+            const int w = head[0] << 8 | head[1], h = head[2] << 8 | head[3];
+            std::vector<uint8_t> px((size_t)w * h * 4);
+            if (w > 0 && h > 0 && w <= 1024 && h <= 1024 && fread(px.data(), 1, px.size(), f) == px.size() &&
+                MakeTexture(&sLogo, px.data(), w, h)) {
+                sLogoW = w;
+                sLogoH = h;
+            }
+        }
+        fclose(f);
+    }
     if (!sGpuOk) xsdk_log_write("ki360 menu: the GPU side failed (0x%08X)", (unsigned)s);
     sReady = true;
     xsdk_log_write("ki360 menu: ready");

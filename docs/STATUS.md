@@ -3,6 +3,18 @@
 Killer Instinct and Killer Instinct 2 for the Xbox 360, from the player's files, on UltraCombo's machine (commit in
 `patches/base-commit.txt`) with `src/jit.c`, a MIPS III to PowerPC translator that runs on the console, in xsdk's `.jit` pool.
 
+## Tests 11 to 15 (2026-12-07): the logo, the disk unpacked into memory, the machine's volume; 12 to 14 ran on the console
+
+- 11: the game's logo in the menu's header, from `ki_logo.bin` beside the .xex (`tools/make_logo.py`, the player's own image).
+- 12: the CHD, once in memory, unpacked block by block on the disk's core between requests. On the console: 32,002 blocks in
+  4.1 s, then no frame waited on the disk (longest frame in the fights 17 ms; 47 to 107 ms in test 10). The sound level in the
+  log showed the board's output at about 3% of full scale in the fights and almost nothing in the attract mode.
+- 13: the cabinet's "volume +" (inside the coin door, kept on the machine's disk) tapped after the boot; the volume option up to
+  300%, 200% by default, with a soft limit. On the console: the attract music plays.
+- 14: the game behind the in-game menu keeps its 4:3.
+- 15: the volume taps only the first time each game opens (`ki1_volume.txt`, `ki2_volume.txt`), and a punch closes the game's
+  VOLUME ADJUST screen. Not run on the console.
+
 ## Test 10 (2026-12-07): the menu of the other ports, buttons chosen one by one, settings saved off the game's thread; never run on the console
 
 The console's log of test 9 (KI1, 18,000 frames): 58-60 fps in the fights, emulation 6-10 ms a frame; frames of 55 to 332 ms at

@@ -38,7 +38,7 @@ sair e todas as opções.
 
 No menu de escolha, Y abre as opções: idioma (português, inglês, espanhol, italiano e francês; na primeira vez, o do console),
 dificuldade, sangue, golpes finais, créditos, treino, filtro (bilinear nítido, pixels nítidos, bilinear comum, Catmull-Rom, Scale3x),
-proporção, scanlines, FPS, botões, vibração, volume e início rápido. Ficam em `ki_opcoes.cfg`, ao lado do `.xex`. Na aba Controles cada golpe pode ir para qualquer botão.
+proporção, scanlines, FPS, botões, vibração, volume e início rápido. Ficam em `ki_opcoes.cfg`, ao lado do `.xex`. Na aba Controles cada golpe pode ir para qualquer botão. Na primeira vez que cada jogo abre, o port sobe o volume da própria máquina (aparece a tela VOLUME ADJUST por alguns segundos).
 
 A máquina original só lê a dificuldade quando é ligada: trocá-la durante o jogo recomeça o jogo, já com o nível novo.
 

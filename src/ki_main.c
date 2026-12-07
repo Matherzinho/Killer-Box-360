@@ -836,7 +836,9 @@ static bool menu_begin(XsdkTexture *tex, uint32_t *address)
 	xsdk_built_shader_set_literals(&blit_frag);
 	const float no_look[4] = { 0.0f, 0.0f, 320.0f, 0.0f };
 	xsdk_gpu_set_pixel_constants(BLIT_FRAG_PUSH, no_look, 1);
-	xsdk_gpu_set_vertices(0, xsdk_gpu_address(quad) + QUAD_FLOATS * QUAD_VERTS * 4, QUAD_FLOATS * QUAD_VERTS * 4);
+	// The game's own frame behind the menu keeps the shape chosen for it (4:3 or 16:9); the choice's picture fills the screen.
+	const bool game_frame = tex == last_tex && !wide;
+	xsdk_gpu_set_vertices(0, xsdk_gpu_address(quad) + (game_frame ? 0 : QUAD_FLOATS * QUAD_VERTS * 4), QUAD_FLOATS * QUAD_VERTS * 4);
 	xsdk_gpu_set_texture(BLIT_FRAG_SAMPLER_0_0, tex, &sampler_near);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTS);
 	return true;

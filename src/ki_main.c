@@ -644,14 +644,33 @@ static bool video_open(void)
 
 // BGR555 words in the guest's byte order, in RAM, straight into the texture in the CPU's order, two at a time: write-combined
 // memory takes 32-bit stores far faster than a copy.
-static void convert_frame(XsdkTexture *tex)
+// The arcade fills the framebuffer with a solid primary colour during POST.
+static bool boot_test_pattern(void)
+{
+	const uint16_t *pixels = video_base();
+	unsigned black = 0, blue = 0, red = 0, samples = 0;
+	for (int y = 24; y < 224; y += 16) {
+		for (int x = 24; x < 304; x += 16) {
+			const uint16_t pixel = le16(pixels[y * 320 + x]) & 0x7fff;
+			black += pixel == 0;
+			blue += pixel == 0x7c00;
+			red += pixel == 0x001f;
+			samples++;
+		}
+	}
+	// The fill advances by rows. Untouched rows are still black.
+	return (blue && black + blue >= samples - 4)
+		|| (red && black + red >= samples - 4);
+}
+
+static void convert_frame(XsdkTexture *tex, bool blank)
 {
 	const uint32_t *src = (const uint32_t *)video_base();
 	for (int y = 0; y < 240; y++) {
 		volatile uint32_t *dst = tex->texels + (uint32_t)y * tex->pitch / 2;
 		for (int x = 0; x < 160; x++) {
-			if (!(x & 7)) __builtin_prefetch(src + x + 32);
-			const uint32_t w = src[x];
+			if (!blank && !(x & 7)) __builtin_prefetch(src + x + 32);
+			const uint32_t w = blank ? 0 : src[x];
 			dst[x] = (w & 0x00ff00ffu) << 8 | (w >> 8 & 0x00ff00ffu);
 		}
 		src += 160;
@@ -676,7 +695,7 @@ static void draw_fps_counter(void)
 	xsdk_text_draw(x + XSDK_TEXT_CELL_WIDTH, y + XSDK_TEXT_CELL_HEIGHT, 1, orange, fps_text);
 }
 
-static void show_frame(uint32_t frame, const char *osd, uint64_t *upload_ticks)
+static void show_frame(uint32_t frame, const char *osd, uint64_t *upload_ticks, bool blank)
 {
 	uint32_t address = offscreen.address;
 	if (!have_offscreen) {
@@ -689,7 +708,7 @@ static void show_frame(uint32_t frame, const char *osd, uint64_t *upload_ticks)
 	// One draw a frame reads the last one's: this texture is two frames old, so no wait, whose sleep cost 2 ms a frame on the
 	// console. Xenia has no present to pace it.
 	if (have_offscreen) xsdk_gpu_wait(xsdk_gpu_fence(), 100);
-	convert_frame(tex);
+	convert_frame(tex, blank);
 	xsdk_gpu_invalidate(tex->address, tex->size_bytes);
 	*upload_ticks += ticks() - t0;
 	xsdk_gpu_set_target(present_w, present_h);
@@ -710,8 +729,8 @@ static void show_frame(uint32_t frame, const char *osd, uint64_t *upload_ticks)
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(quad) + (wide ? QUAD_FLOATS * QUAD_VERTS * 4 : 0), QUAD_FLOATS * QUAD_VERTS * 4);
 	xsdk_gpu_set_texture(sampler, tex, filter == FILTER_NEAREST || filter == FILTER_SCALE3X ? &sampler_near : &sampler_soft);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTS);
-	if (osd && *osd) draw_text_frame(osd, 0xffffff00, 170, 40, 1);
-	if (opt[O_FPS]) draw_fps_counter();
+	if (!blank && osd && *osd) draw_text_frame(osd, 0xffffff00, 170, 40, 1);
+	if (!blank && opt[O_FPS]) draw_fps_counter();
 	xsdk_gpu_resolve(address, present_w, present_h, 0xff000000);
 	if (!have_offscreen) xsdk_present_end();
 }
@@ -1308,11 +1327,12 @@ int main(void)
 		}
 		const uint64_t t2 = ticks();
 		if (skipping) {
-			if (frame % 30 == 1) show_message(T("Carregando..."));
+			if (have_screen && frame % 30 == 1) show_frame(frame, NULL, &upload_t, true);
 			if (frame == boot_skip) xsdk_log_write("ki360: the quick start ended %.1f s after the game began", (double)(ticks() - boot_began) / TICKS_MS / 1000.0);
 		} else {
-			if (have_screen) show_frame(frame, credit_frames ? T("Port feito por Matherzin, baseado no UltraCombo") : NULL, &upload_t);
-			if (credit_frames) credit_frames--;
+			const bool blank = frame <= 600 && boot_test_pattern();
+			if (have_screen) show_frame(frame, credit_frames ? T("Port feito por Matherzin, baseado no UltraCombo") : NULL, &upload_t, blank);
+			if (credit_frames && !blank) credit_frames--;
 		}
 		show_t += ticks() - t2;
 		if (dump_every && frame % (uint32_t)dump_every == 0) {

@@ -266,7 +266,7 @@ static uint32_t nmapped;
 static void note_mapped(uint32_t va)
 {
 	const tlbc_t *e = &tlbc[(va >> 12) & (TLBC_SIZE - 1)];
-	if (e->tag != (va >> 12) + 1 || !e->rd) return;
+	if (e->tag != (va >> 12) + 1 || !e->rd || e->pa - 0x1fc00000u < ROM_SIZE) return;
 	const uint32_t page = va >> 12;
 	if (g.rd_table[page]) {                  // read in before; this may be its first store
 		if (!jit_verify && e->wr && !g.wr_table[page] && !mapped_is_code(e->pa)) g.wr_table[page] = (uint32_t)(uintptr_t)e->wr;
@@ -1274,7 +1274,6 @@ static void fill_tables(void)
 	for (uint32_t seg = 0x80000000u; seg <= 0xa0000000u; seg += 0x20000000u) {
 		for (uint32_t off = 0; off < RAM0_SIZE; off += 4096) g.rd_table[(seg + off) >> 12] = (uint32_t)(uintptr_t)&ram0[off];
 		for (uint32_t off = 0; off < RAM2_SIZE; off += 4096) g.rd_table[(seg + 0x08000000u + off) >> 12] = (uint32_t)(uintptr_t)&ram2[off];
-		for (uint32_t off = 0; off < ROM_SIZE; off += 4096) g.rd_table[(seg + 0x1fc00000u + off) >> 12] = (uint32_t)(uintptr_t)&rom[off];
 		if (jit_verify) continue;            // every store through the helper, for the log
 		for (uint32_t off = 0; off < RAM0_SIZE; off += 4096) g.wr_table[(seg + off) >> 12] = (uint32_t)(uintptr_t)&ram0[off];
 		for (uint32_t off = 0; off < RAM2_SIZE; off += 4096) g.wr_table[(seg + 0x08000000u + off) >> 12] = (uint32_t)(uintptr_t)&ram2[off];
@@ -1454,7 +1453,10 @@ static void *compile_block(uint32_t pc)
 void *jit_lookup(uint32_t pc)
 {
 	if (g.flush_pending) do_flush();
-	if ((pc & 0xc0000000u) != 0x80000000u || (pc & 3) || !mem_ptr(pc & 0x1fffffffu)) return NULL;
+	// Boot EPROM accesses are timed by the interpreter.
+	const uint32_t pa = pc & 0x1fffffffu;
+	if ((pc & 0xc0000000u) != 0x80000000u || (pc & 3)
+		|| pa - 0x1fc00000u < ROM_SIZE || !mem_ptr(pa)) return NULL;
 	void *code;
 	if (pc - MAP_BASE < MAP_BYTES) {
 		uint32_t *slot = &g.map[(pc - MAP_BASE) >> 2];

@@ -510,7 +510,10 @@ static uint32_t audio_thread(void *unused)
 		NTSTATUS st = xsdk_audio_next_frame(1000, &frame);
 		if (audio_stop) return 0;
 		if (st == (NTSTATUS)0xC00000B5L) continue;
-		if (!NT_SUCCESS(st)) return 1;
+		if (!NT_SUCCESS(st)) {
+			xsdk_log_write("ki360: audio output stopped: 0x%08X", (unsigned)st);
+			return 1;
+		}
 		memset(frame, 0, XSDK_AUDIO_FRAME_FLOATS * sizeof(float));
 		uint32_t fill = audio_w - audio_r;
 		// Keeps the ring near its target by nudging the rate: the screen's 60 Hz isn't the arcade's 58.96.
@@ -574,7 +577,7 @@ static bool have_screen, wide;
 // The picture's filter.
 enum { FILTER_SHARP, FILTER_NEAREST, FILTER_SOFT, FILTER_CUBIC, FILTER_SCALE3X, FILTERS };
 static int filter;
-static char fps_text[16];
+static char fps_text[9] = "FPS --";
 static XsdkTexture offscreen;
 static bool have_offscreen;
 static XsdkTexture *last_tex;
@@ -661,6 +664,18 @@ static void draw_text_frame(const char *text, uint32_t argb, int x, int y, uint3
 	if (have_screen) xsdk_text_draw(x, y, scale, argb, text);
 }
 
+static void draw_fps_counter(void)
+{
+	const int x = (int)present_w - 20 - 10 * XSDK_TEXT_CELL_WIDTH;
+	const int y = 10;
+	const uint32_t orange = 0xffff9c32;
+	xsdk_text_draw(x, y, 1, orange,
+		"┌────────┐\n"
+		"│        │\n"
+		"└────────┘");
+	xsdk_text_draw(x + XSDK_TEXT_CELL_WIDTH, y + XSDK_TEXT_CELL_HEIGHT, 1, orange, fps_text);
+}
+
 static void show_frame(uint32_t frame, const char *osd, uint64_t *upload_ticks)
 {
 	uint32_t address = offscreen.address;
@@ -696,7 +711,7 @@ static void show_frame(uint32_t frame, const char *osd, uint64_t *upload_ticks)
 	xsdk_gpu_set_texture(sampler, tex, filter == FILTER_NEAREST || filter == FILTER_SCALE3X ? &sampler_near : &sampler_soft);
 	xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_STRIP, QUAD_VERTS);
 	if (osd && *osd) draw_text_frame(osd, 0xffffff00, 170, 40, 1);
-	if (opt[O_FPS]) draw_text_frame(fps_text, 0xff40ff40, 20, 10, 2);
+	if (opt[O_FPS]) draw_fps_counter();
 	xsdk_gpu_resolve(address, present_w, present_h, 0xff000000);
 	if (!have_offscreen) xsdk_present_end();
 }
@@ -726,7 +741,7 @@ static void run_frame(void)
 			int slice = remaining < slice_cycles ? remaining : slice_cycles;
 			int ran = (int)cpu_run((uint64_t)slice);
 			if (cpu_idle) {
-				cpu_skip((uint64_t)(remaining - ran));
+				if (ran < remaining) cpu_skip((uint64_t)(remaining - ran));
 				slice = remaining;
 			}
 			ide_tick(slice);
@@ -1175,8 +1190,10 @@ int main(void)
 	wide = flag_file("ki_wide.txt", opt[O_WIDE]) != 0;
 	opt[O_LINES] = flag_file("ki_lines.txt", opt[O_LINES]) % 5;
 	const int pause_at = flag_file("ki_pauseat.txt", 0);
-	// Quick start: the boot's first 20 seconds, the only ones the console's log shows it behind, run without waiting for the screen.
-	const uint32_t boot_skip = (uint32_t)flag_file("ki_bootskip.txt", opt[O_FAST_BOOT] && !scripted && !hash_stop && !dump_every ? 1200 : 0);
+	// Keep the accelerated period before either game's attract audio.
+	const uint32_t cabinet_volume_frame = gi == 0 ? 400 : 460;
+	const uint32_t boot_skip = (uint32_t)flag_file("ki_bootskip.txt",
+		opt[O_FAST_BOOT] && !scripted && !hash_stop && !dump_every ? 240 : 0);
 	const bool test_training = flag_file("ki_training.txt", 0) != 0;
 	HANDLE dsp_h = 0;
 	if (flag_file("ki_dspsync.txt", 0) == 0) {
@@ -1192,9 +1209,16 @@ int main(void)
 		(unsigned)ide_block_size(), jit_bulk ? "on" : "off");
 	HANDLE audio_h = 0, save_h = 0;
 	if (!nosave && !NT_SUCCESS(xsdk_thread_create_on(&save_h, 0, save_thread, NULL, 3))) save_h = 0;
-	if (NT_SUCCESS(xsdk_audio_open(0))) xsdk_thread_create_on(&audio_h, 0, audio_thread, NULL, 5);
+	const NTSTATUS audio_status = xsdk_audio_open(0);
+	if (NT_SUCCESS(audio_status)) {
+		const NTSTATUS thread_status = xsdk_thread_create_on(&audio_h, 0, audio_thread, NULL, 5);
+		if (!NT_SUCCESS(thread_status)) {
+			audio_h = 0;
+			xsdk_log_write("ki360: audio thread failed: 0x%08X", (unsigned)thread_status);
+		}
+	}
+	xsdk_log_write("ki360: audio open 0x%08X, feeder %s", (unsigned)audio_status, audio_h ? "running" : "unavailable");
 
-	sound_volume_max = !scripted;
 	uint32_t frame = 0;
 	uint64_t run_t = 0, upload_t = 0, audio_t = 0, last_report = ticks(), flush_t = 0, show_t = 0, dsp_last = 0, disk_last = 0, run_longest = 0;
 	uint32_t credit_frames = 480, start_hold = 0, last_b = 0;
@@ -1250,6 +1274,10 @@ int main(void)
 		if (opt[O_TRAINING] || test_training) training_apply();
 		const uint64_t t0 = ticks(), compile_before = jit_stats.compile_ticks, disk_before = ide_wait_ticks;
 		run_frame();
+		if (!scripted && frame == cabinet_volume_frame) {
+			const bool ready = sound_set_cabinet_volume(0xff);
+			xsdk_log_write("ki360: frame %u: cabinet volume command %s", (unsigned)frame, ready ? "acknowledged" : "timed out or busy");
+		}
 		const uint64_t run_now = ticks() - t0;
 		run_t += run_now;
 		if (run_now > run_longest) {
@@ -1274,7 +1302,8 @@ int main(void)
 		if (opt[O_RUMBLE]) rumble_update();
 		if (opt[O_FPS] && frame % 30 == 0) {
 			const uint64_t now = ticks();
-			snprintf(fps_text, sizeof fps_text, "%.0f", 30000.0 / ((double)(now - fps_last) / TICKS_MS));
+			const double rate = now > fps_last ? 30000.0 * TICKS_MS / (double)(now - fps_last) : 0.0;
+			snprintf(fps_text, sizeof fps_text, "FPS %.0f", rate > 9999.0 ? 9999.0 : rate);
 			fps_last = now;
 		}
 		const uint64_t t2 = ticks();
@@ -1311,7 +1340,6 @@ int main(void)
 				(double)upload_t / TICKS_MS / 600, (double)(show_t - upload_t) / TICKS_MS / 600, (double)(sound_busy - dsp_last) / TICKS_MS / 600,
 				(unsigned)ps_st.missed, (unsigned)audio_underruns);
 			dsp_last = sound_busy;
-			xsdk_log_write("ki360: the game's last volume command %04x", (unsigned)sound_volume_seen);
 			xsdk_log_write("ki360: sound level %.0f of 32768 (RMS), %u samples", sound_samples ? sqrt(sound_energy / sound_samples) : 0.0,
 				(unsigned)sound_samples);
 			sound_energy = 0;
@@ -1361,6 +1389,14 @@ int main(void)
 	audio_stop = true;
 	dsp_stop = true;
 	ide_stop = true;
+	if (audio_h) {
+		NtWaitForSingleObjectEx(audio_h, 0, 0, NULL);
+		NtClose(audio_h);
+	}
+	if (NT_SUCCESS(audio_status)) {
+		const NTSTATUS closed = xsdk_audio_close();
+		xsdk_log_write("ki360: audio close 0x%08X", (unsigned)closed);
+	}
 	xsdk_log_write("ki360: leaving at frame %u", (unsigned)frame);
 	// The cleanest way back to the choice of game: the .xex again, from nothing.
 	if (other_game && xsdk_launch(ExLoadedImageName, NULL, 0) != 0) xsdk_log_write("ki360: the .xex can't be opened again");

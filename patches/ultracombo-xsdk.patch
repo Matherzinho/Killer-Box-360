@@ -18,7 +18,7 @@ index e6ed339..5744550 100644
  static bool block_valid(const uint8_t *d)
  {
 diff --git a/src/cpu.c b/src/cpu.c
-index 17a153a..85215d2 100644
+index 17a153a..1f434b4 100644
 --- a/src/cpu.c
 +++ b/src/cpu.c
 @@ -3,6 +3,9 @@
@@ -67,16 +67,30 @@ index 17a153a..85215d2 100644
  
  static void tlbc_fill(uint32_t va, uint32_t pa, bool dirty)
  {
-@@ -246,7 +263,7 @@ static void cover_note_smc(uint32_t pa)
+@@ -239,14 +256,21 @@ static void cover_note_smc(uint32_t pa)
+     cover[i >> 3] &= ~(1u << (i & 7));
+ }
+ 
++// Model the slower EPROM bus during the arcade boot sequence.
++static inline void eprom_wait(uint32_t pa)
++{
++    if (pa - 0x1fc00000u < ROM_SIZE) cpu.cycles += 128;
++}
++
+ #define DEF_LOAD(name, type, size)                                          \
+     static inline type name(uint32_t va)                                    \
+     {                                                                       \
+         uint32_t pa;                                                        \
          if (va & (size - 1)) { cpu_exception(EXC_ADEL, va, true); return 0; } \
          if (!translate(va, false, &pa)) return 0;                           \
++        eprom_wait(pa);                                                     \
          uint8_t *p = mem_ptr(pa);                                           \
 -        if (p) { type v; memcpy(&v, p, size); return v; }                   \
 +        if (p) { type v; memcpy(&v, p, size); return (type)LE_ANY(v, size); } \
          if (size == 8) {                                                    \
              uint64_t lo = io_read(pa, 4), hi = io_read(pa + 4, 4);          \
              return (type)(lo | (hi << 32));                                 \
-@@ -254,6 +271,16 @@ static void cover_note_smc(uint32_t pa)
+@@ -254,6 +278,16 @@ static void cover_note_smc(uint32_t pa)
          return (type)io_read(pa, size);                                     \
      }
  
@@ -93,7 +107,7 @@ index 17a153a..85215d2 100644
  #define DEF_STORE(name, type, size)                                         \
      static inline void name(uint32_t va, type v)                            \
      {                                                                       \
-@@ -265,6 +292,8 @@ static void cover_note_smc(uint32_t pa)
+@@ -265,6 +299,8 @@ static void cover_note_smc(uint32_t pa)
              if (pa >= 0x1fc00000u) return; /* ROM */                        \
              if (cover && cover_hit(pa)) cover_note_smc(pa);                 \
              if (pa - rec_code_lo < rec_code_size) rec_code_gen++;           \
@@ -102,7 +116,15 @@ index 17a153a..85215d2 100644
              memcpy(p, &v, size); ram_touch(p); return;                      \
          }                                                                   \
          if (size == 8) {                                                    \
-@@ -297,7 +326,7 @@ static inline uint32_t fetch(uint32_t va)
+@@ -288,6 +324,7 @@ static inline uint32_t fetch(uint32_t va)
+     uint32_t pa;
+     if (va & 3) { cpu_exception(EXC_ADEL, va, true); return 0; }
+     if (!translate(va, false, &pa)) return 0;
++    if ((va & 0xe0000000u) == 0xa0000000u) eprom_wait(pa);
+     uint8_t *p = mem_ptr(pa);
+     if (!p) {
+         if (pa != last_unmapped_report) {
+@@ -297,7 +334,7 @@ static inline uint32_t fetch(uint32_t va)
          cpu_exception(EXC_IBE, va, false);
          return 0;
      }
@@ -111,7 +133,7 @@ index 17a153a..85215d2 100644
  }
  
  /* ---------------------------------------------------------------- */
-@@ -637,10 +666,11 @@ static void exec_special(uint32_t op)
+@@ -637,10 +674,11 @@ static void exec_special(uint32_t op)
          if (b == 0) { cpu.lo = SX32(0xffffffffu); cpu.hi = SX32(a); }
          else { cpu.lo = SX32(a / b); cpu.hi = SX32(a % b); }
          break; }
@@ -127,7 +149,7 @@ index 17a153a..85215d2 100644
      case 0x1e: { int64_t a = (int64_t)rs, b = (int64_t)rt;                     // DDIV
          if (b == 0) { cpu.lo = a < 0 ? 1 : ~0ull; cpu.hi = a; }
          else if (a == INT64_MIN && b == -1) { cpu.lo = a; cpu.hi = 0; }
-@@ -930,6 +960,26 @@ bool rec_op(uint32_t op, uint32_t pc, bool delay)
+@@ -930,6 +968,26 @@ bool rec_op(uint32_t op, uint32_t pc, bool delay)
      return irq_dirty || cpu_idle || cpu.pc != pc + 4;
  }
  
@@ -154,7 +176,7 @@ index 17a153a..85215d2 100644
  uint64_t cpu_run(uint64_t n)
  {
      uint64_t start = cpu.cycles;
-@@ -945,6 +995,17 @@ uint64_t cpu_run(uint64_t n)
+@@ -945,6 +1003,17 @@ uint64_t cpu_run(uint64_t n)
              cpu.in_delay = false;
              exc_raised = false;
          }
@@ -173,7 +195,7 @@ index 17a153a..85215d2 100644
              rec_fn_t f = rec_lookup(cpu.pc);
              if (f) {
 diff --git a/src/dcs.c b/src/dcs.c
-index 62827d7..66e0e11 100644
+index 62827d7..3879002 100644
 --- a/src/dcs.c
 +++ b/src/dcs.c
 @@ -34,8 +34,22 @@ static struct {
@@ -235,29 +257,29 @@ index 62827d7..66e0e11 100644
      for (size_t i = 0; i < n; i++) rom[word_offset + i] = 0xff00 | buf[i];
      free(buf);
      return n == 0x80000;
-@@ -186,9 +213,21 @@ void sound_reset_w(bool state)
-     } else d.held = false;
- }
+@@ -197,6 +224,21 @@ void sound_data_w(uint16_t data)
  
-+// The machine's volume: the game sends 55AA then the level in the high byte and its complement in the low, from the operator's
-+// setting (low by default, and not kept by the cabinet's buttons from one boot to the next). With sound_volume_max the level
-+// goes to the top.
-+bool sound_volume_max;
-+uint16_t sound_volume_seen = 0xffff;
-+static uint16_t last_cmd;
-+
- void sound_data_w(uint16_t data)
- {
-     catch_up();
-+    if (last_cmd == 0x55aa && (uint8_t)(data >> 8) == (uint8_t)~data) {
-+        sound_volume_seen = data;
-+        if (sound_volume_max) data = 0xff00;
+ bool sound_input_empty(void) { catch_up(); return !d.input_full; }
+ 
++// Send the cabinet volume command after the sound program has booted.
++bool sound_set_cabinet_volume(uint8_t level)
++{
++    const uint8_t command[] = { 0x55, 0xaa, level, (uint8_t)~level };
++    catch_up();
++    if (!roms_ok || d.held || d.input_full) return false;
++    for (unsigned i = 0; i < sizeof command; i++) {
++        sound_data_w(command[i]);
++        for (unsigned poll = 0; d.input_full && poll < 200; poll++)
++            adsp_run(256);
++        if (d.input_full) return false;
 +    }
-+    last_cmd = data;
-     if (output.log) fprintf(stderr, "dcs: cmd %04x\n", data);
-     d.input_data = data;
-     d.input_full = true;
-@@ -233,6 +272,16 @@ int sound_code_images(adsprec_image_t *out, int max)
++    return true;
++}
++
+ size_t sound_state(uint8_t *buf, bool load)
+ {
+     if (buf && load) queued.n = 0;      // what was queued belongs to the state being left
+@@ -233,6 +275,16 @@ int sound_code_images(adsprec_image_t *out, int max)
  void sound_run(int cycles)
  {
      if (cycles <= 0) return;
@@ -274,7 +296,7 @@ index 62827d7..66e0e11 100644
      if (cycles > 0xffff || queued.n == sizeof queued.cycles / sizeof *queued.cycles) catch_up();
      if (cycles > 0xffff) { if (!d.held) adsp_run(cycles); return; }
      queued.cycles[queued.n++] = (uint16_t)cycles;
-@@ -240,8 +289,40 @@ void sound_run(int cycles)
+@@ -240,8 +292,40 @@ void sound_run(int cycles)
  
  double sound_rate(void) { catch_up(); return d.rate; }
  
@@ -738,19 +760,17 @@ index 7f4cef8..792c875 100644
  extern uint8_t ram[RAM_SIZE];
  #define ram0 (ram)
 diff --git a/src/sound.h b/src/sound.h
-index 4ba40ef..9c364fa 100644
+index 4ba40ef..fc9751b 100644
 --- a/src/sound.h
 +++ b/src/sound.h
-@@ -7,6 +7,8 @@
- 
- bool   sound_init(const char *rom_dir);
+@@ -9,9 +9,16 @@ bool   sound_init(const char *rom_dir);
  void   sound_reset_w(bool state);      // bit 0 of the sound reset register
-+extern bool sound_volume_max;          // the game's volume commands (55AA, level) sent at the top
-+extern uint16_t sound_volume_seen;     // the last one the game sent, 0xffff for none
  void   sound_data_w(uint16_t data);    // latched on rising edge of sound control bit 1
  bool   sound_input_empty(void);        // DCS has consumed the last command word
++bool   sound_set_cabinet_volume(uint8_t level);
  void   sound_run(int cycles);          // advance the sound DSP (10 MHz cycles)
-@@ -15,3 +17,9 @@ int    sound_fetch(int16_t *out, int max);
+ double sound_rate(void);               // current output sample rate in Hz
+ int    sound_fetch(int16_t *out, int max);
  size_t sound_state(uint8_t *buf, bool load);   // board + DSP, for save states
  void   sound_power_on(void);
  int    sound_code_images(adsprec_image_t *out, int max);   // to translate; 0 without the ROMs
